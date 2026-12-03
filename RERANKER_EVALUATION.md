@@ -196,6 +196,33 @@ rebuild them. Keep previous evaluation directories when repeating an experiment.
    If you change a grade, update its reason and supporting excerpts too. Keep
    metadata, query IDs, book IDs, and provenance hashes unchanged.
 
+   To review without editing the full JSON by hand, generate an offline page:
+
+   ```powershell
+   python reranker_evaluation.py review
+   ```
+
+   Open `eval/reranker/review.html` in a browser. It presents the shuffled
+   assessment data, exact excerpts, grade, and reason, with no ranks or system
+   labels. Enter your name and explicitly confirm each judgment after reading
+   its evidence. You can correct grades, reasons, and evidence; any edit clears
+   that pair's previous review confirmation. The page never assigns grades or
+   marks an entire query reviewed automatically.
+
+   **Download progress regularly** using its button; browser edits are not
+   automatically saved. Load that JSON to resume. The page rejects different
+   runs or altered frozen metadata. The CSV and Markdown files alongside the
+   HTML summarize the input drafts, including every unjudgeable case.
+   Everything works offline; no metadata is sent to a service.
+
+   Download `assessment_reviewed.json` and place it in `eval/reranker/`.
+   Preserve `assessment.json` as the original assistant draft. A reviewed
+   unjudgeable pair still blocks final metrics; confirmation does not turn
+   missing evidence into a numeric grade. Resolve uncertainty using the frozen
+   metadata where possible. New catalogue evidence requires a traceable updated
+   export and corresponding assessment pool; do not edit frozen fields to make
+   an invented quote pass validation.
+
    The following illustrates the judgment format only; replace the placeholder
    with an exact excerpt from that book's exported metadata:
 
@@ -217,6 +244,13 @@ rebuild them. Keep previous evaluation directories when repeating an experiment.
    ```powershell
    python reranker_evaluation.py check
    python reranker_evaluation.py score
+   ```
+
+   If you used the review page, pass its downloaded file explicitly:
+
+   ```powershell
+   python reranker_evaluation.py check --assessment eval/reranker/assessment_reviewed.json
+   python reranker_evaluation.py score --assessment eval/reranker/assessment_reviewed.json
    ```
 
    `check` lists graded, pending, unjudgeable, and awaiting-review pair counts by

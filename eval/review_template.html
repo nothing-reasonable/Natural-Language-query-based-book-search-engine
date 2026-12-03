@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Catalogue relevance review</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f4f6fa; color: #182238; font: 16px/1.6 system-ui, sans-serif; }
+  main { max-width: 1100px; margin: auto; padding: 24px; }
+  h1 { margin-bottom: 8px; font-size: 28px; }
+  h2 { font-size: 22px; margin-bottom: 4px; }
+  p { margin: 8px 0; }
+  .card { background: white; border: 1px solid #d7deeb; border-radius: 12px; padding: 20px; margin: 16px 0; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
+  label { display: block; flex: 1; min-width: 190px; }
+  input, select, textarea, button { font: inherit; border-radius: 6px; border: 1px solid #a5afc2; padding: 8px; }
+  input, select, textarea { width: 100%; background: white; color: inherit; }
+  textarea { min-height: 100px; resize: vertical; }
+  button { background: #eef2fa; color: #192b50; cursor: pointer; }
+  button.primary { background: #244a97; color: white; }
+  button:disabled { opacity: .45; cursor: default; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+  .muted { color: #526078; font-size: 14px; }
+  #message { color: #8b241e; }
+  #evidence { font: 14px/1.5 ui-monospace, monospace; min-height: 170px; }
+  #bookId { overflow-wrap: anywhere; }
+  summary { cursor: pointer; font-weight: 600; }
+  .badge { font-weight: 600; color: #254987; }
+</style>
+<main>
+  <h1>Catalogue relevance review</h1>
+  <p>Review each draft against the recorded book data. Books are shuffled; search ranks are hidden.</p>
+  <p class="muted">0 = unrelated / documented mismatch · 1 = tangential · 2 = substantial · 3 = direct, strong match · U = insufficient evidence</p>
+  <div class="card">
+    <div class="row">
+      <label>Your reviewer name<input id="reviewer" autocomplete="name" placeholder="Name or identifier"></label>
+      <button id="download">Download progress JSON</button>
+      <label>Load saved progress<input id="load" type="file" accept=".json,application/json"></label>
+    </div>
+    <p id="totals" class="badge" aria-live="polite"></p>
+    <p class="muted">Save progress regularly using Download. This page does not automatically save browser edits.</p>
+    <p id="message" role="alert"></p>
+  </div>
+  <div class="card">
+    <div class="row">
+      <label>Query<select id="query"></select></label>
+      <label>Show<select id="filter">
+        <option value="all">All pairs</option>
+        <option value="awaiting">Awaiting review</option>
+        <option value="unjudgeable">Unjudgeable</option>
+      </select></label>
+    </div>
+    <p id="intent"></p><p id="guidance" class="muted"></p>
+  </div>
+  <div class="card" id="bookCard">
+    <p id="position" class="badge"></p>
+    <h2 id="title"></h2><p id="author"></p><p id="bookId" class="muted"></p>
+    <details><summary>Original recorded metadata</summary><div id="metadata"></div></details>
+    <label>Relevance grade<select id="grade">
+      <option value="0">0 — unrelated / documented mismatch</option>
+      <option value="1">1 — tangential</option>
+      <option value="2">2 — substantial match</option>
+      <option value="3">3 — direct, strong match</option>
+      <option value="unjudgeable">U — insufficient evidence</option>
+      <option value="pending">Pending</option>
+    </select></label>
+    <label>Reason<textarea id="reason"></textarea></label>
+    <label>Exact evidence (JSON list of field and quote)<textarea id="evidence" spellcheck="false"></textarea></label>
+    <p class="muted">Copy excerpts from the original metadata. Keep the field names and JSON format shown here. Additional facts outside this export cannot be entered as evidence.</p>
+    <p id="reviewStatus" class="badge"></p>
+    <div class="row">
+      <button id="previous">Previous</button><button id="next">Next</button>
+      <button id="confirm" class="primary">Confirm reviewed &amp; next</button>
+    </div>
+  </div>
+  <p id="empty" hidden>No pairs match this filter in this query.</p>
+  <p class="muted">A review confirmation on U acknowledges the uncertainty; it does not supply a numeric grade. Final metrics remain blocked until all included pairs are supported and reviewed. The evaluator validates the downloaded file again.</p>
+</main>
+<script type="application/json" id="assessmentData">__ASSESSMENT_JSON__</script>
+<script>
+"use strict";
+const original = JSON.parse(document.getElementById("assessmentData").textContent);
+let sheet = structuredClone(original), index = 0;
+const el = id => document.getElementById(id);
+const canonical = value => JSON.stringify(sort(value));
+function sort(value) {
+  if (Array.isArray(value)) return value.map(sort);
+  if (value && typeof value === "object") return Object.fromEntries(
+    Object.keys(value).sort().map(key => [key, sort(value[key])]));
+  return value;
+}
+function row() { return sheet.queries.find(q => q.id === el("query").value); }
+function visible() {
+  return row().books.filter(b => el("filter").value === "all" ||
+    (el("filter").value === "awaiting" && !b.judgment.human_reviewed) ||
+    (el("filter").value === "unjudgeable" && b.judgment.status === "unjudgeable"));
+}
+let current = null;
+function validate(item, judgment) {
+  if (!["graded", "pending", "unjudgeable"].includes(judgment.status)) throw Error("Invalid status.");
+  if (judgment.status !== "graded" && judgment.grade !== null) throw Error("U/pending must have no numeric grade.");
+  if (judgment.status === "unjudgeable" && !judgment.reason.trim()) throw Error("Explain what evidence is missing.");
+  if (judgment.status === "graded") {
+    if (!Number.isInteger(judgment.grade) || judgment.grade < 0 || judgment.grade > 3) throw Error("Use an integer grade from 0 to 3.");
+    if (!judgment.reason.trim() || !judgment.assessor.trim()) throw Error("A reason and assessor are required.");
+    if (!["human", "assistant"].includes(judgment.assessor_type)) throw Error("Invalid assessor type.");
+    if (!Array.isArray(judgment.evidence) || !judgment.evidence.length) throw Error("Numeric grades require exact evidence.");
+  }
+  if (!Array.isArray(judgment.evidence)) throw Error("Evidence must be a JSON list.");
+  for (const excerpt of judgment.evidence) {
+    const source = item.metadata[excerpt.field];
+    if (source == null || typeof excerpt.quote !== "string" || !excerpt.quote.trim() ||
+        !String(source).includes(excerpt.quote)) throw Error("Evidence quote is absent from its recorded metadata field.");
+  }
+  if (judgment.human_reviewed === true && !judgment.reviewer.trim()) throw Error("Reviewed pairs require a named reviewer.");
+}
+function capture() {
+  if (!current) return;
+  const value = el("grade").value, old = current.judgment;
+  const updated = {...old, status: ["pending", "unjudgeable"].includes(value) ? value : "graded",
+    grade: ["pending", "unjudgeable"].includes(value) ? null : Number(value),
+    reason: el("reason").value, evidence: JSON.parse(el("evidence").value || "[]")};
+  if (canonical([old.status, old.grade, old.reason, old.evidence]) !==
+      canonical([updated.status, updated.grade, updated.reason, updated.evidence])) {
+    updated.human_reviewed = false; updated.reviewer = "";
+  }
+  validate(current, updated);
+  current.judgment = updated;
+}
+function protect(action) {
+  try { el("message").textContent = ""; action(); }
+  catch (error) { el("message").textContent = error.message; }
+}
+function totals() {
+  const pairs = sheet.queries.flatMap(q => q.books);
+  const reviewed = pairs.filter(b => b.judgment.human_reviewed).length;
+  const unresolved = pairs.filter(b => b.judgment.status !== "graded").length;
+  el("totals").textContent = reviewed + " / " + pairs.length + " pairs reviewed · " + unresolved + " pairs lack numeric judgments";
+}
+function render() {
+  const q = row(), books = visible();
+  index = Math.max(0, Math.min(index, books.length - 1));
+  current = books[index] || null;
+  el("intent").textContent = "Intent: " + q.intent;
+  el("guidance").textContent = q.guidance || "";
+  el("bookCard").hidden = !current; el("empty").hidden = !!current;
+  totals();
+  if (!current) return;
+  const j = current.judgment;
+  el("position").textContent = "Pair " + (index + 1) + " / " + books.length + " in this query/filter";
+  el("title").textContent = current.metadata.title || "(untitled)";
+  el("author").textContent = current.metadata.author || "(author not recorded)";
+  el("bookId").textContent = "Book ID: " + current.book_id;
+  el("grade").value = j.status === "graded" ? String(j.grade) : j.status;
+  el("reason").value = j.reason || "";
+  el("evidence").value = JSON.stringify(j.evidence || [], null, 2);
+  el("reviewStatus").textContent = j.human_reviewed ? "Reviewed by " + j.reviewer : "Draft — needs your review";
+  el("metadata").replaceChildren();
+  for (const [field, value] of Object.entries(current.metadata)) {
+    const heading = document.createElement("p"), text = document.createElement("pre");
+    heading.textContent = field; heading.className = "badge";
+    text.textContent = value == null || value === "" ? "(not recorded)" : String(value);
+    el("metadata").append(heading, text);
+  }
+  el("previous").disabled = index === 0;
+  el("next").disabled = index === books.length - 1;
+}
+function queryOptions() {
+  el("query").replaceChildren();
+  for (const q of sheet.queries) {
+    const option = document.createElement("option");
+    option.value = q.id; option.textContent = q.id + " · " + q.query;
+    el("query").append(option);
+  }
+}
+let priorQuery, priorFilter = "all";
+el("query").onchange = () => {
+  const next = el("query").value;
+  protect(() => { el("query").value = priorQuery; capture(); priorQuery = next;
+    el("query").value = next; index = 0; render(); });
+};
+el("filter").onchange = () => {
+  const next = el("filter").value;
+  protect(() => { el("filter").value = priorFilter; capture(); priorFilter = next;
+    el("filter").value = next; index = 0; render(); });
+};
+el("previous").onclick = () => protect(() => { capture(); index--; render(); });
+el("next").onclick = () => protect(() => {
+  capture(); if (visible().includes(current)) index++; render();
+});
+for (const id of ["grade", "reason", "evidence"]) el(id).oninput = () => {
+  if (current) { current.judgment.human_reviewed = false; current.judgment.reviewer = "";
+    el("reviewStatus").textContent = "Edited draft — needs your review"; }
+};
+el("confirm").onclick = () => protect(() => {
+  capture();
+  const name = el("reviewer").value.trim();
+  if (!name) throw Error("Enter your reviewer name before confirming a pair.");
+  if (!current) return;
+  if (current.judgment.status === "pending") throw Error("Choose a supported grade or U before confirming.");
+  current.judgment.human_reviewed = true; current.judgment.reviewer = name;
+  // In Awaiting review, this pair disappears and the next occupies the same position.
+  if (el("filter").value !== "awaiting" && visible().includes(current)) index++;
+  render();
+});
+el("download").onclick = () => protect(() => {
+  capture();
+  for (const q of sheet.queries) for (const item of q.books) validate(item, item.judgment);
+  const blob = new Blob([JSON.stringify(sheet, null, 2) + "\n"], {type: "application/json;charset=utf-8"});
+  const url = URL.createObjectURL(blob), link = document.createElement("a");
+  link.href = url; link.download = "assessment_reviewed.json"; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  totals();
+});
+el("load").onchange = async () => {
+  try {
+    el("message").textContent = "";
+    const file = el("load").files[0];
+    if (!file) return;
+    const incoming = JSON.parse((await file.text()).replace(/^\uFEFF/, ""));
+    const frozen = value => { const copy = structuredClone(value);
+      for (const q of copy.queries) for (const b of q.books) delete b.judgment;
+      return copy; };
+    if (canonical(frozen(incoming)) !== canonical(frozen(original))) throw Error("This file belongs to another run or changes frozen catalogue/query evidence.");
+    for (const q of incoming.queries) for (const item of q.books) validate(item, item.judgment);
+    sheet = incoming; index = 0; queryOptions(); priorQuery = el("query").value; render();
+  } catch (error) { el("message").textContent = error.message; }
+  el("load").value = "";
+};
+queryOptions(); priorQuery = el("query").value; render();
+</script>
+</html>

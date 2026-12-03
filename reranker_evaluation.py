@@ -147,7 +147,9 @@ def archive_active_files(out: Path) -> Path | None:
     """Move known active artifacts into history before a fresh run replaces them."""
     folder = out.parent.resolve()
     paths = {folder / name for name in ("queries.json", "protocol.json", "run.json", "assessment.json",
-                                       "report.json", "report.csv", "report.md")}
+                                       "report.json", "report.csv", "report.md",
+                                       "review.html", "review.csv", "review.md",
+                                       "assessment_reviewed.json", "manual_decisions.jsonl")}
     paths.add(folder / out.name)
     existing = sorted((path for path in paths if path.exists()), key=lambda path: path.name)
     if not existing:
@@ -220,6 +222,13 @@ def validate_protocol(manifest: dict, protocol: dict, *, require_decisions: bool
             raise ValueError("unresolved decisions: " + ", ".join(sorted(missing)))
 
 
+def dense_channel_available(engine) -> bool:
+    """Whether dense retrieval can run: the retriever needs both its index and embedder."""
+    retriever = getattr(engine, "retriever", None)
+    return (getattr(retriever, "vector", None) is not None
+            and getattr(retriever, "embedder", None) is not None)
+
+
 def run_searches(manifest_path: Path, protocol_path: Path, queries_path: Path, out: Path) -> int:
     """GPU/search PC only. One retrieval per row; all paired rankings share candidates."""
     if (out.name in {"queries.json", "protocol.json", "assessment.json", "report.json"}
@@ -277,7 +286,7 @@ def run_searches(manifest_path: Path, protocol_path: Path, queries_path: Path, o
         "settings": settings.model_dump(mode="json", exclude={"lmstudio_api_key", "lmstudio_base_url"}),
         "runtime": {"python": sys.version, "platform": platform.platform()},
         "code_revision": code_revision,
-        "dense_channel_available": getattr(engine, "vector", None) is not None,
+        "dense_channel_available": dense_channel_available(engine),
         "loaded_lmstudio_models": loaded_models,
         "effective_reranker_model": (getattr(engine.reranker, "model_name", "")
                                      or getattr(engine.reranker, "model", "")),
@@ -650,14 +659,16 @@ def main() -> int:
     runner.add_argument("--out", type=Path, default=DEFAULT_DIR / "run.json")
     pooler = commands.add_parser("pool", help="create a blinded evidence sheet; never assign grades")
     checker = commands.add_parser("check", help="validate evidence and display assessment progress")
+    reviewer = commands.add_parser("review", help="export a blinded offline page for human review (no grading)")
     scorer = commands.add_parser("score", help="compute graded metrics from completed judgments (offline)")
-    for command in (pooler, checker, scorer):
+    for command in (pooler, checker, reviewer, scorer):
         command.add_argument("--run", type=Path, default=DEFAULT_DIR / "run.json")
         command.add_argument("--protocol", type=Path,
                              help="override the run's embedded protocol (for confirmed intent/settings edits)")
     pooler.add_argument("--out", type=Path, default=DEFAULT_DIR / "assessment.json")
-    for command in (checker, scorer):
+    for command in (checker, reviewer, scorer):
         command.add_argument("--assessment", type=Path, default=DEFAULT_DIR / "assessment.json")
+    reviewer.add_argument("--out", type=Path, default=DEFAULT_DIR / "review.html")
     scorer.add_argument("--out", type=Path, default=DEFAULT_DIR / "report.json")
     scorer.add_argument("--allow-partial", action="store_true", help="explicitly produce a provisional subset report")
     args = parser.parse_args()
@@ -671,6 +682,14 @@ def main() -> int:
         else:
             bundle, protocol = read_run_protocol(args.run, args.protocol)
             assessment = read_json(args.assessment)
+            if args.command == "review":
+                check_assessment(bundle, protocol, assessment)
+                from reranker_review import write_review
+                write_review(assessment, args.out)
+                print(f"Offline review page: {args.out}")
+                print(f"Draft CSV: {args.out.with_suffix('.csv')}")
+                print(f"Review notes: {args.out.with_suffix('.md')}")
+                return 0
             if args.command == "check":
                 _, progress = check_assessment(bundle, protocol, assessment)
                 print(json.dumps(progress, ensure_ascii=False, indent=2))

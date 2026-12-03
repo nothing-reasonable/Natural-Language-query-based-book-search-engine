@@ -315,7 +315,8 @@ class EvaluationTests(unittest.TestCase):
                 )
 
             engine = SimpleNamespace(search=search, records={"b": SimpleNamespace(book=book)},
-                                     reranker=SimpleNamespace(model_name="fixture-model"))
+                                     reranker=SimpleNamespace(model_name="fixture-model"),
+                                     retriever=SimpleNamespace(vector=object(), embedder=object()))
             index = SimpleNamespace(catalogue_fingerprint="fp", generation="generation",
                                     model_dump=lambda **kw: {"generation": "generation"})
             settings = SimpleNamespace(index_manifest_path=index_path,
@@ -340,6 +341,13 @@ class EvaluationTests(unittest.TestCase):
             self.assertNotIn("popularity", bundle["books"]["b"])
             self.assertNotIn("metadata_quality", bundle["books"]["b"])
             self.assertEqual(bundle["effective_reranker_model"], "fixture-model")
+            # The dense channel lives on the retriever, not the engine itself.
+            self.assertTrue(bundle["dense_channel_available"])
+            self.assertFalse(ev.dense_channel_available(SimpleNamespace(
+                retriever=SimpleNamespace(vector=None, embedder=object()))))
+            self.assertFalse(ev.dense_channel_available(SimpleNamespace(
+                retriever=SimpleNamespace(vector=object(), embedder=None))))
+            self.assertFalse(ev.dense_channel_available(SimpleNamespace()))
             self.assertEqual(bundle["query_source"]["sha256"], ev.read_queries(query_path)["source_sha256"])
             self.assertEqual(bundle["query_manifest"], ev.read_queries(query_path))
             self.assertEqual(refreshed["query_intents"]["q001"], "Confirmed meaning of theme one")
@@ -440,6 +448,61 @@ class EvaluationTests(unittest.TestCase):
                 self.assertEqual(before[2].get(signal), after[2].get(signal))
             availability = .8 if book_id == "a" else 1
             self.assertAlmostEqual(after[1] - before[1], .55 * semantic * availability)
+
+    def test_review_export_preserves_drafts_blinding_and_unicode_and_escapes_html(self):
+        from reranker_review import write_review
+        run, protocol = fixture()
+        run["books"]["a"]["title"] = "বাংলা বই </script><script>alert(1)</script>"
+        assessment = judge(ev.make_pool(run, protocol), reviewed=False)
+        before = copy.deepcopy(assessment)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "review.html"
+            write_review(assessment, path)
+            html = path.read_text(encoding="utf-8")
+            payload = html.split('<script type="application/json" id="assessmentData">', 1)[1].split("</script>", 1)[0]
+            recovered = json.loads(payload)
+            self.assertEqual(recovered, assessment)
+            self.assertNotIn("</script>", payload)
+            self.assertNotIn("rankings", payload)
+            self.assertTrue(all(b["judgment"]["human_reviewed"] is False
+                                for q in recovered["queries"] for b in q["books"]))
+            self.assertIn("বাংলা বই", path.with_suffix(".csv").read_text(encoding="utf-8-sig"))
+            self.assertIn("Graded: 5", path.with_suffix(".md").read_text(encoding="utf-8"))
+        self.assertEqual(assessment, before)
+
+    def test_review_cli_checks_exact_evidence_before_export(self):
+        run, protocol = fixture()
+        run["protocol"] = protocol
+        assessment = judge(ev.make_pool(run, protocol), reviewed=False)
+        assessment["queries"][0]["books"][0]["judgment"]["evidence"][0]["quote"] = "invented"
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            ev.write_json(folder / "run.json", run)
+            ev.write_json(folder / "assessment.json", assessment)
+            command = [sys.executable, str(ROOT / "reranker_evaluation.py"), "review",
+                       "--run", str(folder / "run.json"), "--assessment", str(folder / "assessment.json"),
+                       "--out", str(folder / "review.html")]
+            result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("quote is absent", result.stderr)
+            self.assertFalse((folder / "review.html").exists())
+            assessment["queries"][0]["books"][0]["judgment"]["evidence"][0]["quote"] = (
+                assessment["queries"][0]["books"][0]["metadata"]["description"])
+            ev.write_json(folder / "assessment.json", assessment)
+            result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((folder / "review.html").exists())
+
+    def test_review_cannot_overwrite_an_assessment_or_template(self):
+        from reranker_review import write_review
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "assessment.json"
+            path.write_text("preserved", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                write_review(self.pool, path)
+            self.assertEqual(path.read_text(encoding="utf-8"), "preserved")
+        with self.assertRaises(ValueError):
+            write_review(self.pool, ROOT / "eval" / "review_template.html")
 
 
 if __name__ == "__main__":

@@ -18,3 +18,7 @@ eval/reranker/report*.json
 eval/reranker/report*.csv
 eval/reranker/report*.md
 eval/reranker/history/
+eval/reranker/review*.html
+eval/reranker/review*.csv
+eval/reranker/review*.md
+eval/reranker/manual_decisions.jsonl
