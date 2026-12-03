@@ -1,0 +1,24 @@
+artifacts/
+outputs/
+# data/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+.env
+.env.bak
+*.log
+*.py.bak
+*.zip
+# Offline evaluation evidence/results are kept locally; commit the protocol and query snapshot.
+eval/reranker/run*.json
+eval/reranker/assessment*.json
+eval/reranker/report*.json
+eval/reranker/report*.csv
+eval/reranker/report*.md
+eval/reranker/history/
+eval/reranker/review*.html
+eval/reranker/review*.csv
+eval/reranker/review*.md
+eval/reranker/manual_decisions.jsonl
