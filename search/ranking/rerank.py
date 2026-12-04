@@ -137,7 +137,11 @@ class CrossEncoderReranker:
         self.max_length = max_length
         # Only for the flap budget in `_passage`; the model itself is configured above.
         self.settings = settings
+        self.device = ""  # set by _load: "cuda" or "cpu"
+        self.quantized = False
         self.model = self._load(device)
+        if self.device == "cpu" and settings.reranker_cpu_int8:
+            self.quantized = _quantize_int8(self.model)
 
     def _load(self, device: str):
         from sentence_transformers import CrossEncoder  # imported late: heavy
@@ -159,6 +163,7 @@ class CrossEncoderReranker:
                                      model_kwargs=model_kwargs or None)
                 log.info("reranker %s loaded on %s%s", self.model_name, candidate,
                          " (fp16)" if model_kwargs else "")
+                self.device = "cuda" if str(candidate).startswith("cuda") else "cpu"
                 return model
             except Exception as exc:  # noqa: BLE001 - OOM, missing driver, absent weights
                 log.warning("could not load reranker on %s%s: %s", candidate,
@@ -171,12 +176,23 @@ class CrossEncoderReranker:
         if not records:
             return []
         pairs = [(query, _passage(r, self.settings)) for r in records]
+        # Batch similar lengths together: each batch is padded to its longest passage, so
+        # mixing a 100-token and a 500-token passage wastes most of the short one's work.
+        # Scores are independent per pair, so the order is restored afterwards.
+        order = sorted(range(len(pairs)), key=lambda i: len(pairs[i][1]))
         try:
-            raw = self.model.predict(pairs, batch_size=self.batch_size,
-                                     show_progress_bar=False)
+            sorted_raw = self.model.predict([pairs[i] for i in order],
+                                            batch_size=self.batch_size,
+                                            show_progress_bar=False)
         except Exception as exc:  # noqa: BLE001 - never let reranking kill a search
             log.warning("cross-encoder scoring failed (%s); keeping fusion order", exc)
             return []
+        if len(sorted_raw) != len(pairs):
+            log.warning("cross-encoder returned misaligned scores; keeping fusion order")
+            return []
+        raw = [0.0] * len(pairs)
+        for position, index in enumerate(order):
+            raw[index] = sorted_raw[position]
         # bge-reranker already emits 0..1 via its sigmoid head; clamp for safety only.
         scores = [float(v) for v in raw]
         if len(scores) != len(records) or not all(math.isfinite(v) for v in scores):
@@ -185,6 +201,27 @@ class CrossEncoderReranker:
         scores = [max(0.0, min(1.0, value)) for value in scores]
         _log_pairs(log, self.model_name, query, pairs, scores)
         return scores
+
+
+def _quantize_int8(cross_encoder) -> bool:
+    """Swap the cross-encoder's linear layers for int8 ones, in place. CPU only.
+
+    Dynamic quantisation stores weights as int8 and quantises activations on the fly; on
+    an x86 CPU it typically makes a transformer encoder 2-3x faster. Any failure (an old
+    torch, an unsupported layer) keeps the fp32 model rather than losing the reranker.
+    """
+    try:
+        import torch
+
+        quantize = getattr(getattr(torch, "ao", None), "quantization", None) or torch.quantization
+        cross_encoder.model = quantize.quantize_dynamic(
+            cross_encoder.model, {torch.nn.Linear}, dtype=torch.qint8
+        )
+        log.info("reranker quantised to int8 for CPU")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.warning("int8 quantisation of the reranker failed (%s); keeping fp32", exc)
+        return False
 
 
 def _release_cuda() -> None:

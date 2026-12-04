@@ -313,6 +313,9 @@ class SearchOptions(BaseModel):
     rerank: bool | None = None
     rag_fusion: bool | None = None
     shortlist_size: int | None = Field(default=None, ge=1, le=100)
+    # Rerank only the first N of the shortlist; the rest keep fusion order below them.
+    # The web app sets this when the cross-encoder runs on CPU. None = the whole shortlist.
+    rerank_limit: int | None = Field(default=None, ge=1, le=100)
     trace_rerank: bool = False
     trace: bool | None = None
     compare_rerank: bool = False

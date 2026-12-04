@@ -208,22 +208,29 @@ class SearchEngine:
             should_rerank = (self.settings.use_reranker if options.rerank is None
                              else options.rerank)
             semantic: list[float] = []
+            # A partial rerank scores only the head of the shortlist; the tail keeps its
+            # fusion order underneath (see `_tail_after`).
+            head_n = len(rerank_records)
+            if options.rerank_limit:
+                head_n = min(head_n, options.rerank_limit)
             if not should_rerank:
                 rerank_fallback = "reranking disabled for this request; fusion order preserved"
             elif isinstance(self.reranker, NoOpReranker):
                 rerank_fallback = "reranker unavailable; fusion order preserved"
             elif rerank_records:
                 try:
-                    semantic = self.reranker.score(plan.normalized_query, rerank_records)
+                    semantic = self.reranker.score(plan.normalized_query,
+                                                   rerank_records[:head_n])
                 except Exception as exc:  # noqa: BLE001
                     log.warning("reranking failed (%s); preserving fusion order", exc)
-                if not _valid_scores(semantic, len(rerank_records)):
+                if not _valid_scores(semantic, head_n):
                     semantic = []
                     rerank_fallback = "reranker failed or returned invalid scores; fusion order preserved"
 
             if semantic:
                 rerank_backend = getattr(self.reranker, "name", type(self.reranker).__name__)
-                ranked = final_scores(shortlist, self.records, semantic, self.settings)
+                ranked = final_scores(shortlist[:head_n], self.records, semantic, self.settings)
+                ranked += _tail_after(ranked, shortlist[head_n:])
             else:
                 ranked = _fusion_order(shortlist)
 
@@ -387,6 +394,22 @@ def _fusion_order(shortlist) -> list[tuple]:
     return [
         (candidate, candidate.fusion_score, {"fusion": candidate.fusion_score})
         for candidate in shortlist
+    ]
+
+
+def _tail_after(head: list[tuple], tail) -> list[tuple]:
+    """Candidates left out of a partial rerank, in fusion order, scored below the head.
+
+    They carry no semantic component -- none was computed -- and their scores sit just
+    under the lowest reranked score, so the blend never lifts an unread book above one
+    the reranker actually judged.
+    """
+    if not tail:
+        return []
+    floor = min((item[1] for item in head), default=0.0)
+    return [
+        (candidate, floor - (position + 1) * 1e-6, {"fusion": candidate.fusion_score})
+        for position, candidate in enumerate(tail)
     ]
 
 

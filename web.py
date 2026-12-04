@@ -53,18 +53,45 @@ class EngineHandle:
         self._search_lock = threading.Lock()
         self._cache: OrderedDict[str, _CacheEntry] = OrderedDict()
         self._cache_lock = threading.Lock()
+        self._facets: dict | None = None
         threading.Thread(target=self._load, name="engine-load", daemon=True).start()
 
     def _load(self) -> None:
         try:
             self.stage = "ইনডেক্স ও মডেল লোড হচ্ছে"
-            self.engine = SearchEngine.load(self.settings, use_llm=self.use_llm)
+            engine = SearchEngine.load(self.settings, use_llm=self.use_llm)
+            if self.settings.web_warmup:
+                self.stage = "মডেল প্রস্তুত করা হচ্ছে"
+                self._warm_up(engine)
+            self.engine = engine
             self.stage = "প্রস্তুত"
             self.ready_in_s = round(time.perf_counter() - self.started_at, 1)
         except Exception as exc:  # noqa: BLE001
             log.exception("engine failed to load")
             self.error = str(exc)
             self.stage = "ব্যর্থ"
+
+    def _warm_up(self, engine: SearchEngine) -> None:
+        """One discarded search, so the first visitor does not pay for lazy setup."""
+        try:
+            engine.search("বাংলা উপন্যাস", top_k=self.settings.web_page_size,
+                          options=self._engine_options(engine, SearchOptions(trace=False)))
+        except Exception:  # noqa: BLE001 - a failed warm-up must not block serving
+            log.warning("warm-up search failed", exc_info=True)
+
+    def _engine_options(self, engine: SearchEngine, options: SearchOptions) -> SearchOptions:
+        """Web-specific limits layered over the request's own options."""
+        update: dict = {"shortlist_size": self.settings.web_ranked_results}
+        cpu_top_k = self.settings.web_cpu_rerank_top_k
+        if cpu_top_k > 0 and getattr(engine.reranker, "device", "") == "cpu":
+            update["rerank_limit"] = cpu_top_k
+        return options.model_copy(update=update)
+
+    def facets(self) -> dict:
+        """Facet counts over the whole catalogue: fixed per engine, so computed once."""
+        if self._facets is None and self.engine is not None:
+            self._facets = _facet_payload(list(self.engine.records.values()))
+        return self._facets or {}
 
     @property
     def state(self) -> str:
@@ -128,10 +155,9 @@ class EngineHandle:
                 query,
                 top_k=self.settings.web_ranked_results,
                 filters=filters,
-                options=options.model_copy(update={
-                    "shortlist_size": self.settings.web_ranked_results,
+                options=self._engine_options(self.engine, options.model_copy(update={
                     "trace": self.settings.web_diagnostics and bool(options.trace),
-                }),
+                })),
             )
             if key:
                 self._cache_put(key, response)
@@ -263,7 +289,7 @@ def create_app(settings: Settings = default_settings, *, use_llm: bool = True) -
     def facets_api():
         if handle.engine is None:
             return jsonify({"error": "ক্যাটালগ এখনও প্রস্তুত নয়।"}), 503
-        return jsonify(_facet_payload(list(handle.engine.records.values())))
+        return jsonify(handle.facets())
 
     @app.get("/api/books/<book_id>")
     def book_api(book_id: str):

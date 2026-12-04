@@ -513,6 +513,7 @@ python cli.py search "পাকিস্তান আমলে কূটনী�
 | `EMBEDDING_DEVICE`, `RERANKER_DEVICE` | auto | `cuda` when available, else `cpu` |
 | `RERANKER_BACKEND` | `crossencoder` | `crossencoder`, `lmstudio`, `llm` or `none` |
 | `RERANKER_MODEL` | `BAAI/bge-reranker-v2-m3` | Cross-encoder weights |
+| `RERANKER_CPU_INT8` | `true` | On CPU, quantise the reranker to int8 (about 2–3× faster; scores shift slightly). No effect on CUDA |
 | `RERANK_TOP_K` | 48 | Shortlist size handed to the reranker |
 | `CHANNEL_TOP_K` | 60 | Candidates per retrieval channel |
 | `ENABLED_CHANNELS` | all five | Switch channels off for ablation studies |
@@ -520,7 +521,9 @@ python cli.py search "পাকিস্তান আমলে কূটনী�
 | `RAG_FUSION` | `false` | Multi-query retrieval; costs one LLM call plus one retrieval per variant |
 | `TRACE_QUERIES` | `true` | Per-query trace files in `artifacts/query_traces/` |
 | `WEB_RANKED_RESULTS` / `WEB_PAGE_SIZE` | 48 / 12 | Ranked once, displayed per page |
-| `WEB_SEARCH_WAIT_S` | 2 | Queue wait before a retryable 429 |
+| `WEB_SEARCH_WAIT_S` | 20 | Queue wait before a retryable 429 |
+| `WEB_CPU_RERANK_TOP_K` | 16 | When the reranker is on CPU, the web app reranks only this many top candidates; the rest follow in fusion order (0 = all) |
+| `WEB_WARMUP` | `true` | Run one discarded search after loading so the first visitor is not slowed by lazy initialisation |
 | `WEB_DIAGNOSTICS` | `false` | Expose plans, timings and research controls in the browser API (trusted machines only) |
 
 Ranking weights (`channel_weights`, `score_weights`, `personalization_strength`, `session_weight`) live in the same file and are documented inline.

@@ -155,6 +155,11 @@ class Settings(BaseSettings):
     reranker_model: str = "BAAI/bge-reranker-v2-m3"
     reranker_device: str = ""  # "" => cuda when it fits, else cpu
     reranker_batch_size: int = 16
+    # On CPU, quantise the cross-encoder's linear layers to int8 (torch dynamic
+    # quantisation). Typically 2-3x faster on CPU with a very small change in scores.
+    # Has no effect on CUDA, where fp16 is used instead. Turn off for CPU evaluation runs
+    # that must match fp32 scores exactly.
+    reranker_cpu_int8: bool = True
     # bge-reranker-v2-m3 accepts 8192 tokens; 512 was leaving the flap on the floor.
     # Measured over both CSVs: the median flap is 702 characters and the 90th percentile
     # 1,707, so a 512-token pair could not hold the one field that says what the book is
@@ -198,9 +203,18 @@ class Settings(BaseSettings):
     web_ranked_results: int = 48
     web_cache_ttl_s: int = 600
     web_cache_entries: int = 128
-    # GPU-backed searches are serialised. Requests wait briefly, then get a retryable
-    # busy response instead of accumulating an unbounded queue.
-    web_search_wait_s: float = 2.0
+    # Searches are serialised. Requests queue up to this long, then get a retryable busy
+    # response instead of accumulating an unbounded queue. Long enough to sit behind a
+    # CPU search or two rather than fail the user's search outright.
+    web_search_wait_s: float = 20.0
+    # When the cross-encoder runs on CPU, the reader app reranks only the top N fused
+    # candidates (the rest follow in fusion order). Reranking dominates CPU latency and
+    # grows linearly with N; 16 covers the first page plus a margin. 0 = rerank all of
+    # `web_ranked_results`, as on GPU. Research/eval paths are not affected.
+    web_cpu_rerank_top_k: int = 16
+    # Run one throwaway search after the engine loads, so the first real user does not
+    # pay for lazy initialisation (kernels, tokenizers, index files).
+    web_warmup: bool = True
     # Filesystem paths, model controls, traces and profile identifiers are research
     # diagnostics. They are never exposed by the public app unless this is explicit.
     web_diagnostics: bool = False
