@@ -77,15 +77,23 @@ class Enricher:
 
     # ------------------------------------------------------------------ public
     def enrich(self, book: Book) -> Enrichment:
+        return self.enrich_with_method(book)[0]
+
+    def enrich_with_method(self, book: Book) -> tuple[Enrichment, str]:
+        """The enrichment plus how it was actually produced: "llm" or "dictionary".
+
+        A failed model call falls back to dictionary tags, and the caller has to know
+        that happened -- recorded as "llm", the book counts as done and is never retried.
+        """
         base = self._from_dictionary(book)
         if not self.use_llm:
-            return base
+            return base, "dictionary"
         try:
             predicted = self._from_llm(book)
         except Exception as exc:  # noqa: BLE001 - never let one book kill the run
             log.warning("LLM enrichment failed for %s: %s", book.book_id, exc)
-            return base
-        return self._merge(base, self._canonicalize(predicted))
+            return base, "dictionary"
+        return self._merge(base, self._canonicalize(predicted)), "llm"
 
     # ------------------------------------------------------------------ sources
     def _from_dictionary(self, book: Book) -> Enrichment:

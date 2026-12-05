@@ -15,7 +15,7 @@ from typing import Callable, Iterable, TypeVar
 
 import httpx
 import numpy as np
-from openai import APIConnectionError, OpenAI
+from openai import APIConnectionError, APITimeoutError, OpenAI
 from pydantic import BaseModel, ValidationError
 
 try:
@@ -64,6 +64,11 @@ class LMStudio:
             ) from exc
         self._offline = False
         return models
+
+    @property
+    def offline(self) -> bool:
+        """True once a call found the server gone; later calls fail fast."""
+        return self._offline
 
     def is_available(self) -> bool:
         try:
@@ -281,6 +286,18 @@ class LMStudio:
         for attempt in range(self.settings.llm_max_retries):
             try:
                 return call()
+            except APITimeoutError as exc:
+                # A slow answer is not a dead server. APITimeoutError subclasses
+                # APIConnectionError, so it must be caught first: treated as a lost
+                # connection, one long generation used to switch the client off for the
+                # rest of the session and every later call failed without being tried.
+                last = exc
+                log.warning("LM Studio call timed out after %.0f s (attempt %d)",
+                            self.settings.llm_timeout_s, attempt + 1)
+                if attempt + 1 < self.settings.llm_max_retries:
+                    time.sleep(delay)
+                    delay *= 2
+                continue
             except (APIConnectionError, LLMUnavailable) as exc:
                 # The server is not there; retrying only adds latency to every later call.
                 self._offline = True

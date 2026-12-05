@@ -48,6 +48,13 @@ def enrich(settings: Settings = default_settings, *, use_llm: bool = True,
     if not books:
         raise FileNotFoundError(f"{settings.books_path} is empty -- run ingest first.")
 
+    # Probed first: whether the model is reachable decides which stored rows count as
+    # done. With it, a dictionary-only row is unfinished work, not a result to keep.
+    llm = LMStudio(settings) if use_llm else None
+    if llm is not None and not llm.is_available():
+        console.print("[yellow]LM Studio unreachable -- falling back to dictionary tagging only[/]")
+        llm = None
+
     if redo and settings.enrichment_path.exists():
         settings.enrichment_path.unlink()
     stored = list(read_jsonl(settings.enrichment_path, EnrichmentRecord))
@@ -59,6 +66,7 @@ def enrich(settings: Settings = default_settings, *, use_llm: bool = True,
         if r.book_id in books_by_id
         and r.input_fingerprint
         and r.input_fingerprint == enrichment_input_fingerprint(books_by_id[r.book_id])
+        and (llm is None or _is_llm_result(r))
     }
     # Compact before continuing: deleted books, changed inputs, legacy rows and older
     # duplicate attempts are removed. Completed matching rows remain resumable.
@@ -74,13 +82,10 @@ def enrich(settings: Settings = default_settings, *, use_llm: bool = True,
         console.print("[green]enrichment already complete[/]")
         return
 
-    llm = LMStudio(settings) if use_llm else None
-    if llm is not None and not llm.is_available():
-        console.print("[yellow]LM Studio unreachable -- falling back to dictionary tagging only[/]")
-        llm = None
     enricher = Enricher(llm=llm, taxonomy=None, use_llm=llm is not None)
 
     console.print(f"enriching {len(todo)} books ({len(done)} already done)")
+    failed, stopped = 0, False
     with Progress(SpinnerColumn(), *Progress.get_default_columns(), TimeElapsedColumn(),
                   console=console) as progress:
         task = progress.add_task("enrich", total=len(todo))
@@ -88,9 +93,9 @@ def enrich(settings: Settings = default_settings, *, use_llm: bool = True,
         for start in range(0, len(todo), batch_size):
             batch = todo[start : start + batch_size]
             results = (
-                llm.map_parallel(enricher.enrich, batch)
+                llm.map_parallel(enricher.enrich_with_method, batch)
                 if llm is not None
-                else [enricher.enrich(b) for b in batch]
+                else [enricher.enrich_with_method(b) for b in batch]
             )
             append_jsonl(
                 settings.enrichment_path,
@@ -99,14 +104,43 @@ def enrich(settings: Settings = default_settings, *, use_llm: bool = True,
                         book_id=book.book_id,
                         enrichment=enrichment,
                         input_fingerprint=enrichment_input_fingerprint(book),
-                        method="llm" if llm is not None else "dictionary",
+                        method=method,
                     )
-                    for book, enrichment in zip(batch, results, strict=True)
+                    for book, (enrichment, method) in zip(batch, results, strict=True)
                 ],
             )
+            if llm is not None:
+                failed += sum(1 for _, method in results if method != "llm")
             progress.advance(task, len(batch))
+            # The server went away mid-run. Carrying on would only stamp dictionary tags
+            # on the remaining thousands of books; stop, and let a rerun pick them up.
+            if llm is not None and llm.offline:
+                stopped = True
+                break
 
+    if stopped:
+        console.print(
+            "[red]LM Studio stopped responding -- enrichment paused.[/] Progress is saved. "
+            "Check that LM Studio is running with a model loaded, then run "
+            "`python cli.py enrich` again to continue."
+        )
+        return
+    if failed:
+        console.print(
+            f"[yellow]{failed} books fell back to dictionary tags after LLM errors.[/] "
+            "Run `python cli.py enrich` again to retry just those."
+        )
     console.print(f"[green]done[/] -> {settings.enrichment_path}")
+
+
+def _is_llm_result(row: EnrichmentRecord) -> bool:
+    """Was this row really produced by the model?
+
+    The method label alone is not enough: older runs labelled every row "llm" whenever a
+    client existed, including books whose model call failed and fell back to dictionary
+    tags. Only the model writes a `summary`, so a row without one is redone.
+    """
+    return row.method == "llm" and bool(row.enrichment.summary.strip())
 
 
 def load_indexed(settings: Settings = default_settings, *, derive_facts: bool = True) -> list[IndexedBook]:
