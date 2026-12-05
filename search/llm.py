@@ -18,6 +18,13 @@ import numpy as np
 from openai import APIConnectionError, OpenAI
 from pydantic import BaseModel, ValidationError
 
+try:
+    # The SDK's own Timeout class matches whichever HTTP library it was built on.
+    # Newer openai releases moved from httpx to httpx2 and reject an httpx.Timeout.
+    from openai import Timeout as _Timeout
+except ImportError:  # pragma: no cover - very old SDKs
+    _Timeout = httpx.Timeout
+
 from config import Settings, settings as default_settings
 
 log = logging.getLogger(__name__)
@@ -39,7 +46,7 @@ class LMStudio:
             base_url=settings.lmstudio_base_url,
             api_key=settings.lmstudio_api_key,
             # Generation can legitimately take minutes; failing to connect should not.
-            timeout=httpx.Timeout(settings.llm_timeout_s, connect=settings.llm_connect_timeout_s),
+            timeout=_Timeout(settings.llm_timeout_s, connect=settings.llm_connect_timeout_s),
             max_retries=0,  # we retry ourselves so we can log and back off
         )
         self._chat_model: str | None = settings.chat_model or None
