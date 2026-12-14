@@ -198,6 +198,24 @@ class Settings(BaseSettings):
 
     use_reranker: bool = True  # master switch for stage 2, whichever backend is chosen
 
+    # ---------------------------------------------------------------- Relevance assessment
+    # Each result is labelled from its reranker score (see search/ranking/relevance.py):
+    # [minimum, medium, high]. Below `minimum` a result is "irrelevant" and the reader app
+    # hides it unless the user asks to see everything. The bands are per backend because
+    # the backends' scores live on different scales: bge-reranker emits a sigmoid that is
+    # near 0 for unrelated pairs, while the LM Studio judge's log-odds are divided by a
+    # temperature of 4, which pulls everything toward 0.5. These defaults are starting
+    # points; fit them to graded judgements with `scripts/calibrate_relevance.py`.
+    relevance_bands: dict[str, list[float]] = Field(
+        default_factory=lambda: {
+            "crossencoder": [0.10, 0.30, 0.65],
+            "lmstudio": [0.35, 0.50, 0.75],
+            "llm": [0.35, 0.50, 0.75],
+        }
+    )
+    # Hide results labelled "irrelevant" in the reader app (the user can still show them).
+    relevance_filter: bool = True
+
     # ---------------------------------------------------------------- Reader web app
     web_page_size: int = 12
     web_ranked_results: int = 48

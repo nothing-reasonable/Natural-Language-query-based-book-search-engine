@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+from config import Settings
+from search.core.schemas import Book, Enrichment, QueryPlan, SearchHit, SearchResponse
+from search.ranking import relevance
+from web import _response_payload
+
+SETTINGS = Settings(relevance_bands={"crossencoder": [0.1, 0.3, 0.65]})
+
+
+def _hit(book_id: str, semantic: float | None) -> SearchHit:
+    components = {"fusion": 0.5}
+    if semantic is not None:
+        components["semantic"] = semantic
+    return SearchHit(book=Book(book_id=book_id, title=book_id), enrichment=Enrichment(),
+                     score=0.5, relevance=0.5, components=components)
+
+
+def _assessed(scores: list[float | None], backend: str = "crossencoder") -> list[SearchHit]:
+    hits = [_hit(f"b{i}", score) for i, score in enumerate(scores)]
+    relevance.assess(hits, backend, SETTINGS)
+    return hits
+
+
+def test_bands_map_reranker_scores_to_levels() -> None:
+    levels = [h.relevance_level for h in _assessed([0.9, 0.4, 0.15, 0.02])]
+    assert levels == ["high", "medium", "low", "irrelevant"]
+
+
+def test_unscored_or_unknown_backend_is_unassessed_never_irrelevant() -> None:
+    assert [h.relevance_level for h in _assessed([None])] == ["unassessed"]
+    assert [h.relevance_level for h in _assessed([0.01], backend="fusion")] == ["unassessed"]
+
+
+def test_malformed_bands_disable_assessment() -> None:
+    bad = Settings(relevance_bands={"crossencoder": [0.5, 0.2, 0.9]})
+    assert relevance.bands_for("crossencoder", bad) is None
+
+
+def test_irrelevant_hits_are_hidden_in_order() -> None:
+    hits = _assessed([0.9, 0.02, 0.4])
+    assert [h.book.book_id for h in relevance.visible(hits)] == ["b0", "b2"]
+
+
+def test_nothing_hidden_when_nothing_was_assessed() -> None:
+    hits = _assessed([None, None])
+    assert relevance.visible(hits) == hits
+
+
+def test_unread_tail_kept_only_when_the_whole_reranked_head_passed() -> None:
+    clean = _assessed([0.9, 0.5, None, None])
+    assert len(relevance.visible(clean)) == 4
+    mixed = _assessed([0.9, 0.05, None, None])
+    assert [h.book.book_id for h in relevance.visible(mixed)] == ["b0"]
+
+
+def _response(hits: list[SearchHit]) -> SearchResponse:
+    return SearchResponse(query="q", plan=QueryPlan(), hits=hits)
+
+
+def test_payload_filters_before_paging_and_reports_hidden_count() -> None:
+    hits = _assessed([0.9, 0.01, 0.8, 0.02, 0.7])
+    payload = _response_payload(_response(hits), page=1, page_size=2, total_ms=1,
+                                cache_hit=False, diagnostics=False)
+    assert [h["book_id"] for h in payload["hits"]] == ["b0", "b2"]
+    assert payload["ranked_count"] == 3 and payload["pages"] == 2
+    assert payload["relevance"]["hidden_count"] == 2
+    assert payload["relevance"]["assessed"] is True
+    assert payload["hits"][0]["relevance"] == {"level": "high", "score": 0.9}
+
+
+def test_show_all_returns_every_hit_with_its_label() -> None:
+    hits = _assessed([0.9, 0.01])
+    payload = _response_payload(_response(hits), page=1, page_size=12, total_ms=1,
+                                cache_hit=False, diagnostics=False, filter_irrelevant=False)
+    assert [h["relevance"]["level"] for h in payload["hits"]] == ["high", "irrelevant"]
+    assert payload["relevance"]["hidden_count"] == 0
+    assert payload["relevance"]["levels"]["irrelevant"] == 1
+
+
+def test_unassessed_payload_has_no_score() -> None:
+    payload = _response_payload(_response(_assessed([None])), page=1, page_size=12,
+                                total_ms=1, cache_hit=False, diagnostics=False)
+    assert payload["relevance"]["assessed"] is False
+    assert payload["hits"][0]["relevance"] == {"level": "unassessed", "score": None}

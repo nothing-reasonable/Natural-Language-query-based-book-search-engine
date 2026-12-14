@@ -239,6 +239,9 @@ class SearchHit(BaseModel):
     explanation: str = ""
     match_excerpt: str = ""
     match_source: str = ""
+    # How well this book answers the query, judged from the reranker score alone
+    # (see search/ranking/relevance.py). "unassessed" when no reranker scored it.
+    relevance_level: Literal["high", "medium", "low", "irrelevant", "unassessed"] = "unassessed"
 
 
 class RerankEntry(BaseModel):

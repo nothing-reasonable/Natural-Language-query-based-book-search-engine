@@ -34,7 +34,7 @@ from search.core.schemas import (
 )
 from search.query.taxonomy import get_taxonomy
 from search.retrieval import fusion
-from search.ranking import personalize
+from search.ranking import personalize, relevance
 from search.retrieval import rag_fusion
 from search.ranking.explanation_generator import explain, flap_quote
 # `_passage` is the reranker's input builder; the trace records exactly what was fed in
@@ -255,6 +255,7 @@ class SearchEngine:
 
         entity_evidence = self.retriever._entity_evidence(plan)
         hits = [self._to_hit(item, entity_evidence) for item in ranked[:top_k]]
+        relevance.assess(hits, rerank_backend, self.settings)
 
         if session is not None:
             session.record_query(query)

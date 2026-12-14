@@ -94,6 +94,18 @@ main { min-height: calc(100vh - 160px); }
 .tag::before { content: "অনুমিত · "; opacity: .7; }
 .detail-link { display: inline-block; color: var(--green); font-weight: 800; font-size: .9rem; text-decoration: none; }
 .card-rank:empty { display: none; }
+.relevance-badge { display: inline-flex; flex-wrap: wrap; max-width: 100%; line-height: 1.35; align-items: center; gap: .2rem .45rem; margin: 0 0 .35rem; padding: .15rem .6rem .15rem .45rem; border-radius: 999px; font-family: sans-serif; font-size: .74rem; font-weight: 700; background: #eef0ea; color: var(--muted); }
+.relevance-meter { display: inline-flex; gap: 2px; }
+.relevance-meter span { width: 5px; height: 11px; border-radius: 2px; background: currentColor; opacity: .22; }
+.relevance-meter span.on { opacity: 1; }
+.relevance-badge.level-high { background: #dcebdc; color: #1f5a3f; }
+.relevance-badge.level-medium { background: #e6efdc; color: #3d6b2f; }
+.relevance-badge.level-low { background: #f5ecd6; color: #8a5f14; }
+.relevance-badge.level-irrelevant { background: #f6e3e0; color: var(--danger); }
+.relevance-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1rem; margin-bottom: 1rem; padding: .7rem 1rem; border: 1px solid #e3d6b6; border-radius: 12px; background: #fbf5e6; color: #5c5134; font-size: .92rem; }
+.relevance-note[hidden] { display: none; }
+.relevance-note p { margin: 0; }
+.state-box .tool-button { margin-top: .5rem; }
 
 .search-page { padding: 2.5rem 0 5rem; }
 .search-heading { display: flex; justify-content: space-between; align-items: end; gap: 1rem; margin-bottom: 1.2rem; }

@@ -15,6 +15,7 @@ from flask import Flask, jsonify, request, send_from_directory
 from config import Settings, settings as default_settings
 from search.core.schemas import Filters, IndexedBook, SearchHit, SearchOptions, SearchResponse
 from search.engine import SearchEngine
+from search.ranking import relevance
 from search.ranking.rerank import NoOpReranker
 
 log = logging.getLogger(__name__)
@@ -234,6 +235,9 @@ def create_app(settings: Settings = default_settings, *, use_llm: bool = True) -
                 payload.get("page_size", settings.web_page_size), "page_size", maximum=48
             )
             options = _parse_options(payload, diagnostics=settings.web_diagnostics)
+            show_all = payload.get("show_all", False)
+            if not isinstance(show_all, bool):
+                raise ValueError("show_all must be a boolean.")
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
 
@@ -256,6 +260,7 @@ def create_app(settings: Settings = default_settings, *, use_llm: bool = True) -
         return jsonify(_response_payload(
             response, page=page, page_size=page_size, total_ms=elapsed,
             cache_hit=cache_hit, diagnostics=settings.web_diagnostics,
+            filter_irrelevant=settings.relevance_filter and not show_all,
         ))
 
     @app.get("/api/catalog")
@@ -400,14 +405,20 @@ def _positive_int(value, name: str, *, maximum: int) -> int:
 # ---------------------------------------------------------------- serialisation/catalogue
 
 def _response_payload(response: SearchResponse, *, page: int, page_size: int,
-                      total_ms: int, cache_hit: bool, diagnostics: bool) -> dict:
+                      total_ms: int, cache_hit: bool, diagnostics: bool,
+                      filter_irrelevant: bool = True) -> dict:
+    # Filtering happens here, after the cache and before pagination: the cached response
+    # keeps every ranked hit, so "show all" for the same query is a cache hit, and page
+    # counts describe the list the reader actually pages through.
+    hits = relevance.visible(response.hits) if filter_irrelevant else list(response.hits)
     start = (page - 1) * page_size
-    ranked_count = len(response.hits)
+    ranked_count = len(hits)
+    levels = Counter(hit.relevance_level for hit in response.hits)
     payload = {
         "query": response.query,
         "hits": [
             _hit_payload(hit, rank=start + offset + 1)
-            for offset, hit in enumerate(response.hits[start:start + page_size])
+            for offset, hit in enumerate(hits[start:start + page_size])
         ],
         "ranked_count": ranked_count,
         "count_label": "ranked_results",
@@ -416,6 +427,16 @@ def _response_payload(response: SearchResponse, *, page: int, page_size: int,
         "pages": _pages(ranked_count, page_size),
         "applied_filters": response.applied_filters.model_dump(exclude_defaults=True),
         "rerank": {"fallback": response.rerank_fallback},
+        "relevance": {
+            # False when no reranker scored anything: the labels are then all
+            # "unassessed" and nothing was hidden.
+            "assessed": levels["unassessed"] < len(response.hits),
+            "filtered": filter_irrelevant,
+            "total_count": len(response.hits),
+            "hidden_count": len(response.hits) - ranked_count,
+            "levels": {level: levels[level] for level in
+                       ("high", "medium", "low", "irrelevant", "unassessed")},
+        },
         "total_ms": total_ms,
         "cache_hit": cache_hit,
     }
@@ -445,6 +466,13 @@ def _hit_payload(hit: SearchHit, rank: int) -> dict:
             "periods": enrichment.periods[:3],
         },
         "explanation": hit.explanation,
+        "relevance": {
+            "level": hit.relevance_level,
+            # The reranker's own score, 0..1. Only meaningful next to `level`: the scale
+            # differs between backends, which is why the bands are per backend.
+            "score": (round(hit.components["semantic"], 2)
+                      if hit.relevance_level != "unassessed" else None),
+        },
     }
 
 
