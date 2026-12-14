@@ -239,6 +239,9 @@ def create_app(settings: Settings = default_settings, *, use_llm: bool = True) -
             show_all = payload.get("show_all", False)
             if not isinstance(show_all, bool):
                 raise ValueError("show_all must be a boolean.")
+            results = payload.get("results", "relevant")
+            if results not in ("relevant", "hidden"):
+                raise ValueError("results must be 'relevant' or 'hidden'.")
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
 
@@ -263,6 +266,7 @@ def create_app(settings: Settings = default_settings, *, use_llm: bool = True) -
             cache_hit=cache_hit, diagnostics=settings.web_diagnostics,
             filter_irrelevant=settings.relevance_filter and not show_all,
             include_hidden=settings.relevance_show_hidden,
+            hidden_view=results == "hidden",
         ))
 
     @app.get("/api/catalog")
@@ -408,35 +412,37 @@ def _positive_int(value, name: str, *, maximum: int) -> int:
 
 def _response_payload(response: SearchResponse, *, page: int, page_size: int,
                       total_ms: int, cache_hit: bool, diagnostics: bool,
-                      filter_irrelevant: bool = True, include_hidden: bool = False) -> dict:
+                      filter_irrelevant: bool = True, include_hidden: bool = False,
+                      hidden_view: bool = False) -> dict:
     # Filtering happens here, after the cache and before pagination: the cached response
-    # keeps every ranked hit, so "show all" for the same query is a cache hit, and page
-    # counts describe the list the reader actually pages through.
-    hits = relevance.visible(response.hits) if filter_irrelevant else list(response.hits)
+    # keeps every ranked hit, so "show all" and the hidden view for the same query are
+    # cache hits, and page counts describe the list the reader actually pages through.
+    visible = relevance.visible(response.hits) if filter_irrelevant else list(response.hits)
+    shown = {hit.book.book_id for hit in visible}
+    hidden = [hit for hit in response.hits if hit.book.book_id not in shown]
+    # The hidden view pages through the removed results on their own, in ranked order.
+    # Only when the server is allowed to send them: otherwise they never leave it.
+    hidden_view = hidden_view and include_hidden
+    hits = hidden if hidden_view else visible
     start = (page - 1) * page_size
     ranked_count = len(hits)
     pages = _pages(ranked_count, page_size)
-    shown = {hit.book.book_id for hit in hits}
-    hidden = [hit for hit in response.hits if hit.book.book_id not in shown]
-    # The removed results go under the *last* page only, so they never interleave with
-    # the relevant ones while the reader is still paging through those.
-    send_hidden = include_hidden and bool(hidden) and page >= pages
     levels = Counter(hit.relevance_level for hit in response.hits)
     payload = {
         "query": response.query,
+        "results": "hidden" if hidden_view else "relevant",
         "hits": [
-            _hit_payload(hit, rank=start + offset + 1)
+            # Removed results carry no rank: they are not part of the ranked list.
+            _hit_payload(hit, rank=None if hidden_view else start + offset + 1)
             for offset, hit in enumerate(hits[start:start + page_size])
         ],
         "ranked_count": ranked_count,
-        "count_label": "ranked_results",
+        "count_label": "hidden_results" if hidden_view else "ranked_results",
         "page": page,
         "page_size": page_size,
         "pages": pages,
         "applied_filters": response.applied_filters.model_dump(exclude_defaults=True),
         "rerank": {"fallback": response.rerank_fallback},
-        # Below-threshold results, in ranked order, for the "less relevant" section.
-        "hidden_hits": [_hit_payload(hit, rank=None) for hit in hidden] if send_hidden else [],
         "relevance": {
             # False when no reranker scored anything: the labels are then all
             # "unassessed" and nothing was hidden.
@@ -444,7 +450,8 @@ def _response_payload(response: SearchResponse, *, page: int, page_size: int,
             "filtered": filter_irrelevant,
             "total_count": len(response.hits),
             "hidden_count": len(hidden),
-            "hidden_section": include_hidden,
+            # Whether the reader may open the removed results (`results: "hidden"`).
+            "hidden_available": include_hidden,
             "levels": {level: levels[level] for level in
                        ("high", "medium", "low", "irrelevant", "unassessed")},
         },

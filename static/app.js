@@ -176,7 +176,7 @@ async function renderSearch(params) {
       <div class="relevance-note" id="relevance-note" hidden></div>
       <div class="search-layout">
         <aside class="filters" id="filters" aria-label="ফলাফল ছাঁকুন"></aside>
-        <div><div class="book-grid ${view}" id="search-results">${skeletons(6)}</div><nav class="pagination" id="pagination" aria-label="ফলাফলের পাতা"></nav><div id="less-relevant"></div></div>
+        <div><div class="book-grid ${view}" id="search-results">${skeletons(6)}</div><nav class="pagination" id="pagination" aria-label="ফলাফলের পাতা"></nav></div>
       </div>
     </section>`;
   document.querySelector("#search-title").textContent = `“${query}”`;
@@ -199,6 +199,7 @@ async function renderSearch(params) {
       page: positive(params.get("page"), 1),
       page_size: 12,
       rerank,
+      results: params.get("results") === "hidden" ? "hidden" : "relevant",
       filters: filtersFromParams(params),
     };
     const data = await api("/api/search", {
@@ -220,30 +221,31 @@ function renderSearchResults(data, view) {
   const results = document.querySelector("#search-results");
   const note = document.querySelector("#result-note");
   if (!results || !note) return;
-  results.className = `book-grid ${view}`;
+  const hiddenView = data.results === "hidden";
+  results.className = `book-grid ${view}${hiddenView ? " less-relevant-results" : ""}`;
   results.innerHTML = "";
   const rel = data.relevance || {};
   const filtered = rel.filtered && rel.assessed;
-  note.textContent = filtered
-    ? `${bn(data.ranked_count)}টি প্রাসঙ্গিক ফলাফল · পাতা ${bn(data.page)}`
-    : `${bn(data.ranked_count)}টি সাজানো ফলাফল · পাতা ${bn(data.page)}`;
+  const kind = hiddenView ? "কম প্রাসঙ্গিক" : filtered ? "প্রাসঙ্গিক" : "সাজানো";
+  note.textContent = `${bn(data.ranked_count)}টি ${kind} ফলাফল · পাতা ${bn(data.page)}`;
   if (data.rerank?.fallback) note.textContent += " · ফিউশন ক্রম ব্যবহৃত";
-  const hidden = data.hidden_hits || [];
-  const nothingRelevant = !data.hits.length && filtered && rel.hidden_count;
+  const nothingRelevant = !hiddenView && !data.hits.length && filtered && rel.hidden_count;
   renderRelevanceNote(rel, data, nothingRelevant);
   if (nothingRelevant) {
-    const box = stateBox(hidden.length
-      ? "আপনার প্রশ্নের সঙ্গে যথেষ্ট মিল আছে এমন কোনো বই ক্যাটালগে পাওয়া যায়নি। নিচে প্রাসঙ্গিকতার সীমার নিচের কাছাকাছি ফলাফলগুলো আলাদা করে দেখানো হলো।"
+    const box = stateBox(rel.hidden_available
+      ? "আপনার প্রশ্নের সঙ্গে যথেষ্ট মিল আছে এমন কোনো বই ক্যাটালগে পাওয়া যায়নি। প্রাসঙ্গিকতার সীমার নিচের কাছাকাছি ফলাফলগুলো আলাদাভাবে দেখতে পারেন।"
       : "আপনার প্রশ্নের সঙ্গে যথেষ্ট মিল আছে এমন কোনো বই ক্যাটালগে পাওয়া যায়নি। প্রশ্নটি অন্যভাবে লিখে দেখুন।");
     box.querySelector("h2").textContent = "প্রাসঙ্গিক কোনো বই পাওয়া যায়নি";
+    if (rel.hidden_available) box.append(resultsButton("hidden", rel.hidden_count));
     results.append(box);
   } else if (!data.hits.length) {
-    results.append(stateBox("এই শর্তে কোনো বই পাওয়া যায়নি। ফিল্টার বদলে আবার চেষ্টা করুন।"));
+    results.append(stateBox(hiddenView
+      ? "এই অনুসন্ধানে প্রাসঙ্গিকতার সীমার নিচে বাদ পড়া কোনো ফলাফল নেই।"
+      : "এই শর্তে কোনো বই পাওয়া যায়নি। ফিল্টার বদলে আবার চেষ্টা করুন।"));
   } else {
     data.hits.forEach(hit => results.append(bookCard(hit, {rank: hit.rank, search: true})));
   }
   renderPagination(data.page, data.pages);
-  renderLessRelevant(hidden, view, !!nothingRelevant);
   announce(`${data.hits.length}টি বই দেখানো হচ্ছে।`);
 }
 
@@ -263,46 +265,38 @@ function renderRelevanceNote(rel, data, nothingRelevant) {
   box.hidden = true;
   if (!rel.total_count || nothingRelevant) return;
   let message = "";
-  if (!rel.assessed) {
+  let action = null;
+  if (data.results === "hidden") {
+    message = "আপনি প্রাসঙ্গিকতার সীমার নিচের ফলাফল দেখছেন। এগুলো মূল তালিকা থেকে বাদ দেওয়া হয়েছে; কেবল তুলনা ও বোঝার সুবিধার জন্য এখানে দেখানো হলো।";
+    action = resultsButton("relevant");
+  } else if (!rel.assessed) {
     message = "এই অনুসন্ধানে পুনঃক্রম (রির‍্যাঙ্কার) চলেনি, তাই ফলাফলগুলোর প্রাসঙ্গিকতা যাচাই করা যায়নি। সব ফলাফল দেখানো হচ্ছে।";
   } else if (rel.filtered && rel.hidden_count) {
     message = `প্রাসঙ্গিকতার সীমার নিচের ${bn(rel.hidden_count)}টি ফলাফল তালিকা থেকে বাদ দেওয়া হয়েছে।`;
-    if (rel.hidden_section) {
-      message += data.page >= data.pages
-        ? " সেগুলো নিচে আলাদা অংশে দেখানো হয়েছে।"
-        : " সেগুলো শেষ পাতার নিচে আলাদা অংশে দেখানো হবে।";
-    }
+    if (rel.hidden_available) action = resultsButton("hidden", rel.hidden_count);
   }
   if (!message) return;
   box.append(node("p", "", message));
-  if (data.hidden_hits?.length) {
-    const jump = node("button", "tool-button", "বাদ পড়া ফলাফল দেখুন ↓");
-    jump.type = "button";
-    jump.addEventListener("click", () => {
-      const section = document.querySelector("#less-relevant details");
-      if (!section) return;
-      section.open = true;
-      section.scrollIntoView({behavior: "smooth", block: "start"});
-    });
-    box.append(jump);
-  }
+  if (action) box.append(action);
   box.hidden = false;
 }
 
-function renderLessRelevant(hidden, view, open) {
-  const box = document.querySelector("#less-relevant");
-  if (!box) return;
-  box.replaceChildren();
-  if (!hidden.length) return;
-  const details = node("details", "less-relevant");
-  details.open = open;
-  const summary = node("summary", "", `কম প্রাসঙ্গিক ফলাফল (${bn(hidden.length)}টি)`);
-  const explain = node("p", "less-relevant-note",
-    "এই বইগুলোর প্রাসঙ্গিকতা নির্ধারিত সীমার নিচে, তাই মূল তালিকায় রাখা হয়নি। কেবল তুলনা ও বোঝার সুবিধার জন্য এখানে দেখানো হলো।");
-  const grid = node("div", `book-grid ${view}`);
-  hidden.forEach(hit => grid.append(bookCard(hit, {search: true})));
-  details.append(summary, explain, grid);
-  box.append(details);
+// Switches between the relevant results and the ones the threshold removed. The choice
+// lives in the URL (`results=hidden`), so it survives reloads, back/forward and paging.
+function resultsButton(which, count = 0) {
+  const label = which === "hidden"
+    ? `বাদ পড়া ফলাফল দেখুন (${bn(count)}টি) →`
+    : "← প্রাসঙ্গিক ফলাফলে ফিরুন";
+  const button = node("button", "tool-button", label);
+  button.type = "button";
+  button.addEventListener("click", () => {
+    const next = new URLSearchParams(location.search);
+    if (which === "hidden") next.set("results", "hidden"); else next.delete("results");
+    next.set("page", "1");
+    navigate(`/search?${next}`);
+    window.scrollTo({top: 0, behavior: "smooth"});
+  });
+  return button;
 }
 
 function relevanceBadge(relevance) {

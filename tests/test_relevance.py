@@ -67,26 +67,43 @@ def test_payload_filters_before_paging_and_reports_hidden_count() -> None:
     assert payload["relevance"]["hidden_count"] == 2
     assert payload["relevance"]["assessed"] is True
     assert payload["hits"][0]["relevance"] == {"level": "high", "score": 0.9, "percent": 90}
-    assert payload["hidden_hits"] == []  # the section is opt-in
+    assert payload["results"] == "relevant"
+    assert "hidden_hits" not in payload  # removed results are only sent when asked for
 
 
-def test_hidden_section_lists_removed_hits_under_the_last_page_only() -> None:
-    hits = _assessed([0.9, 0.01, 0.8, 0.02, 0.7])
-    kwargs = dict(total_ms=1, cache_hit=False, diagnostics=False, include_hidden=True)
+def test_hidden_view_pages_through_removed_hits_in_ranked_order() -> None:
+    hits = _assessed([0.9, 0.01, 0.8, 0.02, 0.7, 0.03])
+    kwargs = dict(total_ms=1, cache_hit=False, diagnostics=False, include_hidden=True,
+                  hidden_view=True)
     first = _response_payload(_response(hits), page=1, page_size=2, **kwargs)
-    last = _response_payload(_response(hits), page=2, page_size=2, **kwargs)
-    assert first["hidden_hits"] == []
-    assert [h["book_id"] for h in last["hidden_hits"]] == ["b1", "b3"]
-    assert last["hidden_hits"][0]["relevance"]["level"] == "irrelevant"
-    assert last["hidden_hits"][0]["rank"] is None
+    second = _response_payload(_response(hits), page=2, page_size=2, **kwargs)
+    assert first["results"] == "hidden"
+    assert [h["book_id"] for h in first["hits"]] == ["b1", "b3"]
+    assert [h["book_id"] for h in second["hits"]] == ["b5"]
+    assert first["ranked_count"] == 3 and first["pages"] == 2
+    assert first["hits"][0]["relevance"]["level"] == "irrelevant"
+    assert first["hits"][0]["rank"] is None
+    assert first["relevance"]["hidden_count"] == 3
 
 
-def test_hidden_section_shows_when_nothing_is_relevant() -> None:
+def test_hidden_view_reachable_when_nothing_is_relevant() -> None:
     hits = _assessed([0.02, 0.01])
+    kwargs = dict(page=1, page_size=12, total_ms=1, cache_hit=False, diagnostics=False,
+                  include_hidden=True)
+    relevant = _response_payload(_response(hits), **kwargs)
+    assert relevant["hits"] == [] and relevant["pages"] == 0
+    assert relevant["relevance"]["hidden_available"] is True
+    hidden = _response_payload(_response(hits), hidden_view=True, **kwargs)
+    assert [h["book_id"] for h in hidden["hits"]] == ["b0", "b1"]
+
+
+def test_hidden_view_refused_when_the_server_keeps_removed_hits() -> None:
+    hits = _assessed([0.9, 0.01])
     payload = _response_payload(_response(hits), page=1, page_size=12, total_ms=1,
-                                cache_hit=False, diagnostics=False, include_hidden=True)
-    assert payload["hits"] == [] and payload["pages"] == 0
-    assert [h["book_id"] for h in payload["hidden_hits"]] == ["b0", "b1"]
+                                cache_hit=False, diagnostics=False, hidden_view=True)
+    assert payload["results"] == "relevant"
+    assert [h["book_id"] for h in payload["hits"]] == ["b0"]
+    assert payload["relevance"]["hidden_available"] is False
 
 
 def test_show_all_returns_every_hit_with_its_label() -> None:

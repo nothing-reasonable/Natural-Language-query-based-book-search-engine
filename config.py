@@ -230,9 +230,9 @@ class Settings(BaseSettings):
     )
     # Keep results labelled "irrelevant" out of the reader app's result list.
     relevance_filter: bool = True
-    # Also send the results the threshold removed, for a separate "less relevant" section
-    # under the last page of results. Meant for demos and for seeing what the threshold
-    # does. False = pure blocking: removed results never leave the server.
+    # Let the reader open the results the threshold removed as a separate "less relevant"
+    # list, linked from the note above the results. Meant for demos and for seeing what
+    # the threshold does. False = pure blocking: removed results never leave the server.
     relevance_show_hidden: bool = True
 
     # ---------------------------------------------------------------- Reader web app
