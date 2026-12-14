@@ -226,7 +226,9 @@ function renderSearchResults(data, view) {
   results.innerHTML = "";
   const rel = data.relevance || {};
   const filtered = rel.filtered && rel.assessed;
-  const kind = hiddenView ? "কম প্রাসঙ্গিক" : filtered ? "প্রাসঙ্গিক" : "সাজানো";
+  const kind = hiddenView ? "কম প্রাসঙ্গিক"
+    : !filtered ? "সাজানো"
+    : rel.direct_match === false ? "আংশিক মিলের" : "প্রাসঙ্গিক";
   note.textContent = `${bn(data.ranked_count)}টি ${kind} ফলাফল · পাতা ${bn(data.page)}`;
   if (data.rerank?.fallback) note.textContent += " · ফিউশন ক্রম ব্যবহৃত";
   const nothingRelevant = !hiddenView && !data.hits.length && filtered && rel.hidden_count;
@@ -271,9 +273,16 @@ function renderRelevanceNote(rel, data, nothingRelevant) {
     action = resultsButton("relevant");
   } else if (!rel.assessed) {
     message = "এই অনুসন্ধানে পুনঃক্রম (রির‍্যাঙ্কার) চলেনি, তাই ফলাফলগুলোর প্রাসঙ্গিকতা যাচাই করা যায়নি। সব ফলাফল দেখানো হচ্ছে।";
-  } else if (rel.filtered && rel.hidden_count) {
-    message = `প্রাসঙ্গিকতার সীমার নিচের ${bn(rel.hidden_count)}টি ফলাফল তালিকা থেকে বাদ দেওয়া হয়েছে।`;
-    if (rel.hidden_available) action = resultsButton("hidden", rel.hidden_count);
+  } else {
+    // No result answers the query outright: say so before the partial matches, so they
+    // are not read as an answer.
+    if (rel.direct_match === false && data.hits.length) {
+      message = "আপনার প্রশ্নের সব শর্ত পূরণ করে এমন কোনো বই ক্যাটালগে পাওয়া যায়নি। নিচের ফলাফলগুলো কেবল আংশিক মিল।";
+    }
+    if (rel.filtered && rel.hidden_count) {
+      message += `${message ? " " : ""}প্রাসঙ্গিকতার সীমার নিচের ${bn(rel.hidden_count)}টি ফলাফল তালিকা থেকে বাদ দেওয়া হয়েছে।`;
+      if (rel.hidden_available) action = resultsButton("hidden", rel.hidden_count);
+    }
   }
   if (!message) return;
   box.append(node("p", "", message));

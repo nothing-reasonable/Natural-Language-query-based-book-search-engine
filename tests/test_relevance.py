@@ -66,7 +66,8 @@ def test_payload_filters_before_paging_and_reports_hidden_count() -> None:
     assert payload["ranked_count"] == 3 and payload["pages"] == 2
     assert payload["relevance"]["hidden_count"] == 2
     assert payload["relevance"]["assessed"] is True
-    assert payload["hits"][0]["relevance"] == {"level": "high", "score": 0.9, "percent": 90}
+    assert payload["hits"][0]["relevance"] == {"level": "high", "score": 0.9, "percent": 90,
+                                               "source": "crossencoder"}
     assert payload["results"] == "relevant"
     assert "hidden_hits" not in payload  # removed results are only sent when asked for
 
@@ -120,4 +121,59 @@ def test_unassessed_payload_has_no_score() -> None:
                                 total_ms=1, cache_hit=False, diagnostics=False)
     assert payload["relevance"]["assessed"] is False
     assert payload["hits"][0]["relevance"] == {"level": "unassessed", "score": None,
-                                               "percent": None}
+                                               "percent": None, "source": None}
+
+
+# ---------------------------------------------------------------- LLM judge labels
+
+
+def _judged(scores: list[float | None], verdicts: dict[str, float | None]) -> list[SearchHit]:
+    hits = [_hit(f"b{i}", score) for i, score in enumerate(scores)]
+    relevance.assess(hits, "crossencoder", SETTINGS, judged=verdicts)
+    return hits
+
+
+def test_judge_overrides_an_overconfident_reranker() -> None:
+    # The reranker calls b0 a strong match; the judge says it misses a requirement.
+    hits = _judged([0.7, 0.5], {"b0": 0.03, "b1": 0.9})
+    assert [h.relevance_level for h in hits] == ["irrelevant", "high"]
+    assert hits[0].relevance_score == 0.03 and hits[0].relevance_source == "judge"
+    assert [h.book.book_id for h in relevance.visible(hits)] == ["b1"]
+
+
+def test_judge_bands_follow_the_yes_probability() -> None:
+    hits = _judged([0.5] * 4, {"b0": 0.85, "b1": 0.6, "b2": 0.3, "b3": 0.1})
+    assert [h.relevance_level for h in hits] == ["high", "medium", "low", "irrelevant"]
+
+
+def test_hits_the_judge_did_not_read_are_unassessed_not_reranker_labelled() -> None:
+    hits = _judged([0.9, 0.9, 0.9], {"b0": 0.9, "b1": None})
+    assert [h.relevance_level for h in hits] == ["high", "unassessed", "unassessed"]
+    assert hits[2].relevance_score is None and hits[2].relevance_source == ""
+
+
+def test_failed_judge_falls_back_to_reranker_bands() -> None:
+    hits = _judged([0.9, 0.02], {"b0": None, "b1": None})
+    assert [h.relevance_level for h in hits] == ["high", "irrelevant"]
+    assert hits[0].relevance_source == "crossencoder"
+
+
+def test_judge_bands_default_when_an_override_leaves_them_out() -> None:
+    assert "judge" not in SETTINGS.relevance_bands
+    assert relevance.bands_for("judge", SETTINGS) == (0.2, 0.5, 0.8)
+
+
+def test_direct_match_flags_queries_with_only_partial_matches() -> None:
+    assert relevance.direct_match(_judged([0.5, 0.5], {"b0": 0.3, "b1": 0.1})) is False
+    assert relevance.direct_match(_judged([0.5, 0.5], {"b0": 0.6, "b1": 0.1})) is True
+    assert relevance.direct_match(_assessed([None])) is None
+
+
+def test_payload_reports_judge_scores_and_partial_matches() -> None:
+    hits = _judged([0.7, 0.5], {"b0": 0.03, "b1": 0.3})
+    payload = _response_payload(_response(hits), page=1, page_size=12, total_ms=1,
+                                cache_hit=False, diagnostics=False)
+    assert payload["hits"][0]["relevance"] == {"level": "low", "score": 0.3, "percent": 30,
+                                               "source": "judge"}
+    assert payload["relevance"]["direct_match"] is False
+    assert payload["relevance"]["source"] == "judge"

@@ -221,13 +221,29 @@ class Settings(BaseSettings):
     # near 0 for unrelated pairs, while the LM Studio judge's log-odds are divided by a
     # temperature of 4, which pulls everything toward 0.5. These defaults are starting
     # points; fit them to graded judgements with `scripts/calibrate_relevance.py`.
+    #
+    # "judge" is different in kind: it is the scale of the LLM relevance judge below, whose
+    # score is P(the book meets every requirement of the query). 0.5 is the model's own
+    # Yes/No boundary, so those bands are not fitted to anything.
     relevance_bands: dict[str, list[float]] = Field(
         default_factory=lambda: {
             "crossencoder": [0.10, 0.30, 0.65],
             "lmstudio": [0.35, 0.50, 0.75],
             "llm": [0.35, 0.50, 0.75],
+            "judge": [0.20, 0.50, 0.80],
         }
     )
+    # Who decides the labels. "lmstudio": the local chat model is asked, book by book,
+    # whether the book meets every requirement of the query (search/ranking/judge.py);
+    # this catches what a reranker misses, such as a book about the right person that is
+    # the wrong kind of book. "off": labels come from the reranker score and the bands
+    # above. With LM Studio unreachable, or when the judge fails, the reranker is used.
+    relevance_judge: Literal["off", "lmstudio"] = "lmstudio"
+    # How many of the top results the judge reads, one LM Studio call each. Results below
+    # are left unassessed, and are shown only when every judged result passed (see
+    # relevance.visible). Matches `web_cpu_rerank_top_k`, so a CPU machine judges what it
+    # reranked.
+    relevance_judge_top_k: int = Field(default=16, ge=0)
     # Keep results labelled "irrelevant" out of the reader app's result list.
     relevance_filter: bool = True
     # Let the reader open the results the threshold removed as a separate "less relevant"

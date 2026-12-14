@@ -244,9 +244,14 @@ class SearchHit(BaseModel):
     explanation: str = ""
     match_excerpt: str = ""
     match_source: str = ""
-    # How well this book answers the query, judged from the reranker score alone
-    # (see search/ranking/relevance.py). "unassessed" when no reranker scored it.
+    # How well this book answers the query (see search/ranking/relevance.py), decided by
+    # the LLM relevance judge or, without one, by the reranker score. "unassessed" when
+    # neither scored it.
     relevance_level: Literal["high", "medium", "low", "irrelevant", "unassessed"] = "unassessed"
+    # The 0..1 score the level came from, and which scale it is on: "judge" (P that the
+    # book meets every requirement of the query) or the reranker backend's name.
+    relevance_score: float | None = None
+    relevance_source: str = ""
 
 
 class RerankEntry(BaseModel):

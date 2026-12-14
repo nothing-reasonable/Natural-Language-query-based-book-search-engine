@@ -179,6 +179,8 @@ class EngineHandle:
                 "plan_mode": self.settings.llm_query_understanding,
                 "rag_fusion": self.settings.rag_fusion,
                 "passage_selection": self.settings.rerank_passage_selection,
+                "relevance_judge": [self.settings.relevance_judge,
+                                    self.settings.relevance_judge_top_k],
                 "reranker": getattr(self.engine.reranker, "name", "") if self.engine else "",
             },
             "generation": generation,
@@ -452,6 +454,12 @@ def _response_payload(response: SearchResponse, *, page: int, page_size: int,
             "hidden_count": len(hidden),
             # Whether the reader may open the removed results (`results: "hidden"`).
             "hidden_available": include_hidden,
+            # False when no result answers the query outright (none labelled high or
+            # medium): the catalogue has only partial matches. None when unassessed.
+            "direct_match": relevance.direct_match(response.hits),
+            # Who labelled the results: "judge", a reranker backend, or None.
+            "source": next((hit.relevance_source for hit in response.hits
+                            if hit.relevance_source), None),
             "levels": {level: levels[level] for level in
                        ("high", "medium", "low", "irrelevant", "unassessed")},
         },
@@ -486,13 +494,15 @@ def _hit_payload(hit: SearchHit, rank: int | None) -> dict:
         "explanation": hit.explanation,
         "relevance": {
             "level": hit.relevance_level,
-            # The reranker's own score, 0..1. Only meaningful next to `level`: the scale
-            # differs between backends, which is why the bands are per backend.
-            "score": (round(hit.components["semantic"], 2)
-                      if hit.relevance_level != "unassessed" else None),
+            # The score the level came from, 0..1, and its scale: "judge" (the LLM judge's
+            # P that the book meets every requirement of the query) or the reranker
+            # backend. Only meaningful next to `level`: the scales differ.
+            "score": (round(hit.relevance_score, 2)
+                      if hit.relevance_score is not None else None),
             # The same score as a whole-number percentage, for display.
-            "percent": (round(hit.components["semantic"] * 100)
-                        if hit.relevance_level != "unassessed" else None),
+            "percent": (round(hit.relevance_score * 100)
+                        if hit.relevance_score is not None else None),
+            "source": hit.relevance_source or None,
         },
     }
 

@@ -137,6 +137,12 @@ class LMStudioReranker:
     """
 
     name = "lmstudio"
+    # The prompts this instance asks. `judge.RelevanceJudge` reuses the whole machinery
+    # with a stricter question, so they are attributes rather than module constants.
+    judge_system = JUDGE_SYSTEM
+    judge_question = JUDGE_QUESTION
+    grade_system = GRADE_SYSTEM
+    grade_question = GRADE_QUESTION
 
     def __init__(self, llm: LMStudio, settings: Settings = default_settings):
         self.llm = llm
@@ -253,7 +259,7 @@ class LMStudioReranker:
     def _by_logprob(self, query: str, passage: str) -> tuple[str, float | None]:
         """P(Yes) vs P(No) over the first answer token, as a calibrated 0..1 score."""
         choice = self._complete(
-            JUDGE_SYSTEM, _user_prompt(query, passage, JUDGE_QUESTION),
+            self.judge_system, _user_prompt(query, passage, self.judge_question),
             max_tokens=self.settings.lmstudio_rerank_answer_tokens,
             logprobs=True,
         )
@@ -280,18 +286,20 @@ class LMStudioReranker:
             # probability, so use that as its bound instead of log(0).
             p_yes = max(p_yes, floor * 1e-3)
             p_no = max(p_no, floor * 1e-3)
-            log_odds = math.log(p_yes) - math.log(p_no)
-            # Raw P(Yes) saturates: the gap between the two examples that matter is often
-            # 1.00 vs 0.04, and every irrelevant book collapses to zero. Squashing the
-            # log-odds with a temperature spreads the shortlist back out into a graded
-            # signal, which is what the 0.55 `semantic` weight downstream expects.
-            temperature = self.settings.lmstudio_rerank_temperature
-            return OK, 1.0 / (1.0 + math.exp(-log_odds / temperature))
+            return OK, self._from_log_odds(math.log(p_yes) - math.log(p_no))
         return UNSUPPORTED, None
+
+    def _from_log_odds(self, log_odds: float) -> float:
+        """Raw P(Yes) saturates: the gap between the two examples that matter is often
+        1.00 vs 0.04, and every irrelevant book collapses to zero. Squashing the log-odds
+        with a temperature spreads the shortlist back out into a graded signal, which is
+        what the 0.55 `semantic` weight downstream expects."""
+        temperature = self.settings.lmstudio_rerank_temperature
+        return _sigmoid(log_odds / temperature)
 
     def _by_grade(self, query: str, passage: str) -> tuple[str, float | None]:
         choice = self._complete(
-            GRADE_SYSTEM, _user_prompt(query, passage, GRADE_QUESTION),
+            self.grade_system, _user_prompt(query, passage, self.grade_question),
             max_tokens=self.settings.lmstudio_rerank_grade_tokens,
             logprobs=False,
         )
@@ -366,6 +374,15 @@ def _user_prompt(query: str, passage: str, question: str) -> str:
     times for nothing.
     """
     return f"প্রশ্ন: {query}\n\nবই:\n{passage}\n\n{question}"
+
+
+def _sigmoid(value: float) -> float:
+    # Written to stay finite for any log-odds: P(No) floored at 1e-3 of the smallest
+    # listed probability can still give |log-odds| in the hundreds.
+    if value >= 0:
+        return 1.0 / (1.0 + math.exp(-value))
+    exp = math.exp(value)
+    return exp / (1.0 + exp)
 
 
 def _truncate(text: str, limit: int) -> str:

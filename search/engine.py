@@ -42,6 +42,7 @@ from search.ranking.explanation_generator import explain, flap_quote
 from search.ranking.rerank import NoOpReranker, Reranker, _passage, final_scores
 # rerank2 adds the `lmstudio` backend and delegates every other one to rerank.py.
 from search.ranking.rerank2 import make_reranker
+from search.ranking.judge import RelevanceJudge, make_judge
 from search.retrieval.retrieve import Retriever
 from search.trace import make_tracer, record_search
 from search.query.query_understanding import QueryUnderstanding
@@ -81,6 +82,8 @@ class SearchEngine:
         self.reranker: Reranker = (
             make_reranker(settings, llm) if settings.use_reranker else NoOpReranker()
         )
+        # Decides the relevance labels when LM Studio is there; None -> reranker bands.
+        self.judge: RelevanceJudge | None = make_judge(settings, llm)
 
     # ------------------------------------------------------------------ construction
     @classmethod
@@ -260,7 +263,11 @@ class SearchEngine:
 
         entity_evidence = self.retriever._entity_evidence(plan)
         hits = [self._to_hit(item, entity_evidence) for item in ranked[:top_k]]
-        relevance.assess(hits, rerank_backend, self.settings)
+        judged: dict[str, float | None] = {}
+        if self.judge is not None and self.settings.relevance_judge_top_k > 0 and hits:
+            with _timed(timings, "judge"):
+                judged = self._judge(query, hits, rerank_records)
+        relevance.assess(hits, rerank_backend, self.settings, judged=judged)
 
         if session is not None:
             session.record_query(query)
@@ -321,6 +328,22 @@ class SearchEngine:
             entries=entries,
             fallback=fallback,
         )
+
+    def _judge(self, query: str, hits: list[SearchHit],
+               rerank_records: list[IndexedBook]) -> dict[str, float | None]:
+        """The judge's P(Yes) for the top hits, by book_id.
+
+        The judge reads the same passage the reranker read -- the part of the book closest
+        to the query, when one was selected -- so the label and the ranking are decided
+        on the same evidence. The query is the one the user typed: normalisation can drop
+        the grammatical endings that carry meaning here ("রবীন্দ্রনাথের" = by Rabindranath).
+        """
+        passages = {record.book_id: record for record in rerank_records}
+        head = hits[:self.settings.relevance_judge_top_k]
+        records = [passages.get(hit.book.book_id) or self.records[hit.book.book_id]
+                   for hit in head]
+        verdicts = self.judge.judge(query, records)
+        return {hit.book.book_id: verdict for hit, verdict in zip(head, verdicts, strict=True)}
 
     # ------------------------------------------------------------------ helpers
     def _to_hit(self, item: tuple, entity_evidence: list | None = None) -> SearchHit:

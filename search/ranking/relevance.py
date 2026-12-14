@@ -7,8 +7,15 @@ rates each (query, book) pair by itself. bge-reranker's sigmoid is near 0 for an
 unrelated pair whatever else is in the shortlist, and the LM Studio judge's P(Yes) means
 the same for every query.
 
-So the label comes from the `semantic` component alone, compared with per-backend bands
-from `Settings.relevance_bands`:
+The label comes from one of two places:
+
+* The LLM relevance judge (search/ranking/judge.py), when it ran. It answers a stricter
+  question than the reranker -- does the book meet *every* requirement of the query? --
+  and its P(Yes) is compared with `Settings.relevance_bands["judge"]`. It reads only the
+  top `relevance_judge_top_k` hits; the rest are left unassessed rather than labelled
+  from the reranker, whose scale and question are different.
+* Otherwise, the `semantic` component alone (the reranker score), compared with the
+  per-backend bands from `Settings.relevance_bands`:
 
     score >= high      -> "high"
     score >= medium    -> "medium"
@@ -35,11 +42,18 @@ log = logging.getLogger(__name__)
 
 SHOWN = frozenset({"high", "medium", "low"})
 
+# The judge's scale is a probability, the same on every machine and for every query, so
+# its bands have a built-in default: a `relevance_bands` override that leaves "judge" out
+# must not quietly switch judge labels off.
+JUDGE_BANDS = [0.20, 0.50, 0.80]
+
 
 def bands_for(backend: str, settings: Settings = default_settings
               ) -> tuple[float, float, float] | None:
     """(minimum, medium, high) for a backend, or None when it has no calibrated scale."""
     raw = settings.relevance_bands.get(backend)
+    if raw is None and backend == "judge":
+        raw = JUDGE_BANDS
     if raw is None:
         return None
     if len(raw) != 3 or not (0.0 <= raw[0] <= raw[1] <= raw[2] <= 1.0):
@@ -63,11 +77,43 @@ def level(score: float | None, bands: tuple[float, float, float] | None) -> str:
 
 
 def assess(hits: list[SearchHit], backend: str,
-           settings: Settings = default_settings) -> None:
-    """Label every hit in place from its reranker score."""
+           settings: Settings = default_settings,
+           judged: dict[str, float | None] | None = None) -> None:
+    """Label every hit in place.
+
+    `judged` maps book_id to the judge's P(Yes) for the hits it read. When it holds at
+    least one verdict, the judge decides: judged hits are labelled on its scale and every
+    other hit is unassessed. When it holds none (no judge, or every call failed), the
+    labels come from the reranker score as before.
+    """
+    if judged and any(value is not None for value in judged.values()):
+        bands = bands_for("judge", settings)
+        if bands is not None:
+            for hit in hits:
+                score = judged.get(hit.book.book_id)
+                hit.relevance_level = level(score, bands)
+                hit.relevance_score = score
+                hit.relevance_source = "judge" if score is not None else ""
+            return
     bands = bands_for(backend, settings)
     for hit in hits:
-        hit.relevance_level = level(hit.components.get("semantic"), bands)
+        score = hit.components.get("semantic")
+        hit.relevance_level = level(score, bands)
+        assessed = hit.relevance_level != "unassessed"
+        hit.relevance_score = score if assessed else None
+        hit.relevance_source = backend if assessed else ""
+
+
+def direct_match(hits: list[SearchHit]) -> bool | None:
+    """Did any result answer the query outright (labelled high or medium)?
+
+    None when nothing was assessed, so there is no evidence either way. False means the
+    best the catalogue offers are partial matches, which the reader should be told.
+    """
+    assessed = [hit for hit in hits if hit.relevance_level != "unassessed"]
+    if not assessed:
+        return None
+    return any(hit.relevance_level in ("high", "medium") for hit in assessed)
 
 
 def visible(hits: list[SearchHit]) -> list[SearchHit]:
