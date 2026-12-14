@@ -213,8 +213,12 @@ class Settings(BaseSettings):
             "llm": [0.35, 0.50, 0.75],
         }
     )
-    # Hide results labelled "irrelevant" in the reader app (the user can still show them).
+    # Keep results labelled "irrelevant" out of the reader app's result list.
     relevance_filter: bool = True
+    # Also send the results the threshold removed, for a separate "less relevant" section
+    # under the last page of results. Meant for demos and for seeing what the threshold
+    # does. False = pure blocking: removed results never leave the server.
+    relevance_show_hidden: bool = True
 
     # ---------------------------------------------------------------- Reader web app
     web_page_size: int = 12

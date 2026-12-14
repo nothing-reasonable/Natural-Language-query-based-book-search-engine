@@ -287,7 +287,7 @@ Ranking says which book is *more* relevant. It does not say whether any book is 
 | `high` | score ≥ high | shown, "খুব প্রাসঙ্গিক" |
 | `medium` | score ≥ medium | shown, "প্রাসঙ্গিক" |
 | `low` | score ≥ minimum | shown, "আংশিক প্রাসঙ্গিক" |
-| `irrelevant` | score < minimum | hidden unless the reader chooses "সব ফলাফল দেখুন" |
+| `irrelevant` | score < minimum | removed from the result list; shown in a separate "কম প্রাসঙ্গিক ফলাফল" section under the last page when `relevance_show_hidden` is on |
 | `unassessed` | no reranker score | see below |
 
 The bands are per backend because the scales differ. Defaults: `crossencoder` `[0.10, 0.30, 0.65]`, `lmstudio` and `llm` `[0.35, 0.50, 0.75]`. A book with no reranker score is never called irrelevant. If nothing was reranked, nothing is hidden and the UI says relevance could not be checked. If only the head was reranked (CPU), the unread tail is shown only when every reranked book passed the minimum. The engine labels hits but never drops them, so evaluation and the CLI still see the full ranking. Filtering happens in `web.py`, after the cache and before pagination.
@@ -388,8 +388,8 @@ Query parameters: `author`, `publisher`, `subject`, `genre`, `year_from`, `year_
 - **Bounded GPU queue:** searches are serialised behind a lock. A request waits at most `web_search_wait_s` (2 s), then receives a retryable 429 instead of joining an unbounded queue.
 - **Result cache:** an LRU cache of 128 entries with a 600 s TTL. The key covers query, filters, options, channel and score weights, reranker and index generation, so a rebuild or configuration change never serves stale rankings.
 - **Rank once, paginate many:** each search ranks 48 books once; pages are slices of that stable list, so results do not shift between pages.
-- **Privacy by default:** public responses exclude filesystem paths, raw exceptions, profile identifiers, model controls and ranking scores. The one exception is each hit's `relevance` object: its level and the reranker score behind it, rounded to two decimals.
-- **Relevance filtering:** unless `show_all` is true (or `relevance_filter` is off), hits labelled `irrelevant` are removed before pagination. The response's `relevance` object reports `assessed`, `filtered`, `total_count`, `hidden_count` and a count per level.
+- **Privacy by default:** public responses exclude filesystem paths, raw exceptions, profile identifiers, model controls and ranking scores. The one exception is each hit's `relevance` object: its level and the reranker score behind it, rounded to two decimals and as a whole-number `percent`.
+- **Relevance filtering:** unless `show_all` is true (or `relevance_filter` is off), hits labelled `irrelevant` are removed before pagination. The response's `relevance` object reports `assessed`, `filtered`, `total_count`, `hidden_count`, `hidden_section` and a count per level. With `relevance_show_hidden` on (the default, meant for demos), the last page also carries the removed hits as `hidden_hits`, in ranked order. Set it to false for pure threshold blocking: removed hits then never leave the server.
 
 ## Frontend application
 
@@ -404,15 +404,15 @@ The reader app is a framework-free single-page application in three files: `stat
 | `/?browse=1` | Browse | The whole catalogue, filterable and sortable by title or year |
 | `/books/<id>` | Book detail | Full record: description, author bio, table of contents, ISBN, inferred subjects, genres, periods and places |
 
-Routing uses the History API (`pushState` and `popstate`). Every state lives in the URL — query, page, view, filters, rerank choice and the show-all switch — so any result page is shareable and the back button works as expected.
+Routing uses the History API (`pushState` and `popstate`). Every state lives in the URL — query, page, view, filters and rerank choice — so any result page is shareable and the back button works as expected.
 
 ### User flow
 
 1. On load, `boot()` renders the current route immediately, then polls `/api/status` every 1.2 s and announces progress until the engine is ready.
 2. Once ready, it fetches `/api/facets` once to populate subject pills, filter dropdowns and author/publisher autocomplete lists (up to 500 entries).
 3. A search posts to `/api/search`. Each request carries an `AbortController` and a request number, so a newer search cancels an older one and late responses are discarded.
-4. Result cards show rank, a relevance badge (a three-bar meter and a label, with the reranker score as a tooltip), title, author, year and publisher, the verbatim matched excerpt as a quote, the description, inferred tags, and a link to details. Missing covers fall back to a lettered placeholder.
-5. When irrelevant results were hidden, a note above the results says how many and offers "সব ফলাফল দেখুন" (adds `all=1` to the URL). If every result was hidden, the empty state says no relevant book was found and offers the closest matches. If the reranker did not run, the note says relevance could not be checked.
+4. Result cards show rank, a relevance badge (a three-bar meter, a label and the reranker score as a percentage), title, author, year and publisher, the verbatim matched excerpt as a quote, the description, inferred tags, and a link to details. Missing covers fall back to a lettered placeholder.
+5. When results fell below the threshold, a note above the list says how many were removed. Under the last page, a collapsed "কম প্রাসঙ্গিক ফলাফল" section lists them with their badges, for demos and for seeing what the threshold does. If every result was removed, the empty state says no relevant book was found and the section opens by itself. If the reranker did not run, the note says relevance could not be checked.
 6. If the server reports a reranker fallback, the result note says fusion order was used, so the reader knows the ranking is degraded.
 
 ### Filters

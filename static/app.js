@@ -158,7 +158,6 @@ async function renderSearch(params) {
   const showLlmReranker = engineStatus.reranker_configured === "lmstudio";
   const llmRerankerAvailable = engineStatus.reranker_backend === "lmstudio";
   const rerank = rerankRequested(params);
-  const showAll = params.get("all") === "1";
   content.innerHTML = `
     <section class="search-page shell">
       <div class="search-heading">
@@ -177,7 +176,7 @@ async function renderSearch(params) {
       <div class="relevance-note" id="relevance-note" hidden></div>
       <div class="search-layout">
         <aside class="filters" id="filters" aria-label="ফলাফল ছাঁকুন"></aside>
-        <div><div class="book-grid ${view}" id="search-results">${skeletons(6)}</div><nav class="pagination" id="pagination" aria-label="ফলাফলের পাতা"></nav></div>
+        <div><div class="book-grid ${view}" id="search-results">${skeletons(6)}</div><nav class="pagination" id="pagination" aria-label="ফলাফলের পাতা"></nav><div id="less-relevant"></div></div>
       </div>
     </section>`;
   document.querySelector("#search-title").textContent = `“${query}”`;
@@ -200,7 +199,6 @@ async function renderSearch(params) {
       page: positive(params.get("page"), 1),
       page_size: 12,
       rerank,
-      show_all: showAll,
       filters: filtersFromParams(params),
     };
     const data = await api("/api/search", {
@@ -210,7 +208,7 @@ async function renderSearch(params) {
       signal: activeRequest.signal,
     });
     if (number !== requestNumber) return;
-    renderSearchResults(data, view, params);
+    renderSearchResults(data, view);
   } catch (error) {
     if (error.name === "AbortError" || number !== requestNumber) return;
     document.querySelector("#search-results")?.replaceChildren(stateBox(error.message, true));
@@ -218,7 +216,7 @@ async function renderSearch(params) {
   }
 }
 
-function renderSearchResults(data, view, params) {
+function renderSearchResults(data, view) {
   const results = document.querySelector("#search-results");
   const note = document.querySelector("#result-note");
   if (!results || !note) return;
@@ -230,13 +228,14 @@ function renderSearchResults(data, view, params) {
     ? `${bn(data.ranked_count)}টি প্রাসঙ্গিক ফলাফল · পাতা ${bn(data.page)}`
     : `${bn(data.ranked_count)}টি সাজানো ফলাফল · পাতা ${bn(data.page)}`;
   if (data.rerank?.fallback) note.textContent += " · ফিউশন ক্রম ব্যবহৃত";
+  const hidden = data.hidden_hits || [];
   const nothingRelevant = !data.hits.length && filtered && rel.hidden_count;
-  // The empty state below carries its own "show closest matches" button.
-  if (!nothingRelevant) renderRelevanceNote(rel, params);
+  renderRelevanceNote(rel, data, nothingRelevant);
   if (nothingRelevant) {
-    const box = stateBox("আপনার প্রশ্নের সঙ্গে যথেষ্ট মিল আছে এমন কোনো বই ক্যাটালগে পাওয়া যায়নি। প্রশ্নটি অন্যভাবে লিখে দেখুন, অথবা কাছাকাছি ফলাফলগুলো দেখুন।");
+    const box = stateBox(hidden.length
+      ? "আপনার প্রশ্নের সঙ্গে যথেষ্ট মিল আছে এমন কোনো বই ক্যাটালগে পাওয়া যায়নি। নিচে প্রাসঙ্গিকতার সীমার নিচের কাছাকাছি ফলাফলগুলো আলাদা করে দেখানো হলো।"
+      : "আপনার প্রশ্নের সঙ্গে যথেষ্ট মিল আছে এমন কোনো বই ক্যাটালগে পাওয়া যায়নি। প্রশ্নটি অন্যভাবে লিখে দেখুন।");
     box.querySelector("h2").textContent = "প্রাসঙ্গিক কোনো বই পাওয়া যায়নি";
-    box.append(showAllButton(params, true, `কাছাকাছি ${bn(rel.hidden_count)}টি ফলাফল দেখুন`));
     results.append(box);
   } else if (!data.hits.length) {
     results.append(stateBox("এই শর্তে কোনো বই পাওয়া যায়নি। ফিল্টার বদলে আবার চেষ্টা করুন।"));
@@ -244,6 +243,7 @@ function renderSearchResults(data, view, params) {
     data.hits.forEach(hit => results.append(bookCard(hit, {rank: hit.rank, search: true})));
   }
   renderPagination(data.page, data.pages);
+  renderLessRelevant(hidden, view, !!nothingRelevant);
   announce(`${data.hits.length}টি বই দেখানো হচ্ছে।`);
 }
 
@@ -256,41 +256,53 @@ const RELEVANCE_LABELS = {
 };
 const RELEVANCE_STEPS = {high: 3, medium: 2, low: 1, irrelevant: 0, unassessed: 0};
 
-function renderRelevanceNote(rel, params) {
+function renderRelevanceNote(rel, data, nothingRelevant) {
   const box = document.querySelector("#relevance-note");
   if (!box) return;
   box.replaceChildren();
   box.hidden = true;
-  if (!rel.total_count) return;
+  if (!rel.total_count || nothingRelevant) return;
+  let message = "";
   if (!rel.assessed) {
-    box.append(node("p", "", "এই অনুসন্ধানে পুনঃক্রম (রির‍্যাঙ্কার) চলেনি, তাই ফলাফলগুলোর প্রাসঙ্গিকতা যাচাই করা যায়নি। সব ফলাফল দেখানো হচ্ছে।"));
-    box.hidden = false;
-    return;
+    message = "এই অনুসন্ধানে পুনঃক্রম (রির‍্যাঙ্কার) চলেনি, তাই ফলাফলগুলোর প্রাসঙ্গিকতা যাচাই করা যায়নি। সব ফলাফল দেখানো হচ্ছে।";
+  } else if (rel.filtered && rel.hidden_count) {
+    message = `প্রাসঙ্গিকতার সীমার নিচের ${bn(rel.hidden_count)}টি ফলাফল তালিকা থেকে বাদ দেওয়া হয়েছে।`;
+    if (rel.hidden_section) {
+      message += data.page >= data.pages
+        ? " সেগুলো নিচে আলাদা অংশে দেখানো হয়েছে।"
+        : " সেগুলো শেষ পাতার নিচে আলাদা অংশে দেখানো হবে।";
+    }
   }
-  if (rel.filtered && rel.hidden_count) {
-    box.append(node("p", "", `কম প্রাসঙ্গিক বা যাচাই-না-হওয়া ${bn(rel.hidden_count)}টি ফলাফল লুকানো হয়েছে।`),
-               showAllButton(params, true, "সব ফলাফল দেখুন"));
-    box.hidden = false;
-  } else if (!rel.filtered && params.get("all") === "1") {
-    const hiddenByDefault = (rel.levels?.irrelevant || 0);
-    box.append(node("p", "", hiddenByDefault
-      ? `সব ফলাফল দেখানো হচ্ছে, অপ্রাসঙ্গিক ${bn(hiddenByDefault)}টিসহ।`
-      : "সব ফলাফল দেখানো হচ্ছে।"),
-               showAllButton(params, false, "শুধু প্রাসঙ্গিক ফলাফল দেখুন"));
-    box.hidden = false;
+  if (!message) return;
+  box.append(node("p", "", message));
+  if (data.hidden_hits?.length) {
+    const jump = node("button", "tool-button", "বাদ পড়া ফলাফল দেখুন ↓");
+    jump.type = "button";
+    jump.addEventListener("click", () => {
+      const section = document.querySelector("#less-relevant details");
+      if (!section) return;
+      section.open = true;
+      section.scrollIntoView({behavior: "smooth", block: "start"});
+    });
+    box.append(jump);
   }
+  box.hidden = false;
 }
 
-function showAllButton(params, showAll, label) {
-  const button = node("button", "tool-button", label);
-  button.type = "button";
-  button.addEventListener("click", () => {
-    const next = new URLSearchParams(params);
-    if (showAll) next.set("all", "1"); else next.delete("all");
-    next.set("page", "1");
-    navigate(`/search?${next}`);
-  });
-  return button;
+function renderLessRelevant(hidden, view, open) {
+  const box = document.querySelector("#less-relevant");
+  if (!box) return;
+  box.replaceChildren();
+  if (!hidden.length) return;
+  const details = node("details", "less-relevant");
+  details.open = open;
+  const summary = node("summary", "", `কম প্রাসঙ্গিক ফলাফল (${bn(hidden.length)}টি)`);
+  const explain = node("p", "less-relevant-note",
+    "এই বইগুলোর প্রাসঙ্গিকতা নির্ধারিত সীমার নিচে, তাই মূল তালিকায় রাখা হয়নি। কেবল তুলনা ও বোঝার সুবিধার জন্য এখানে দেখানো হলো।");
+  const grid = node("div", `book-grid ${view}`);
+  hidden.forEach(hit => grid.append(bookCard(hit, {search: true})));
+  details.append(summary, explain, grid);
+  box.append(details);
 }
 
 function relevanceBadge(relevance) {
@@ -300,8 +312,9 @@ function relevanceBadge(relevance) {
   meter.setAttribute("aria-hidden", "true");
   for (let step = 1; step <= 3; step++) meter.append(node("span", step <= RELEVANCE_STEPS[level] ? "on" : ""));
   badge.append(meter, node("span", "", RELEVANCE_LABELS[level] || RELEVANCE_LABELS.unassessed));
-  if (typeof relevance?.score === "number") {
-    badge.title = `রির‍্যাঙ্কার স্কোর: ${bn(relevance.score.toFixed(2))}`;
+  if (typeof relevance?.percent === "number") {
+    badge.append(node("span", "relevance-percent", `${bn(relevance.percent)}%`));
+    badge.title = `রির‍্যাঙ্কারের প্রাসঙ্গিকতা স্কোর: ${bn(relevance.percent)}%`;
   }
   return badge;
 }
@@ -326,7 +339,7 @@ function buildFilters(params) {
   const clear = node("button", "clear-filters", "সব ফিল্টার মুছুন");
   clear.type = "button";
   clear.addEventListener("click", () => navigate(searchUrl({
-    q: params.get("q"), view: params.get("view"), rerank: params.get("rerank"), all: params.get("all"),
+    q: params.get("q"), view: params.get("view"), rerank: params.get("rerank"),
   })));
   aside.append(clear, dataList("authors-list", facets?.authors || []), dataList("publishers-list", facets?.publishers || []));
 

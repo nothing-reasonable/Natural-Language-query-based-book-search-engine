@@ -105,7 +105,12 @@ main { min-height: calc(100vh - 160px); }
 .relevance-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1rem; margin-bottom: 1rem; padding: .7rem 1rem; border: 1px solid #e3d6b6; border-radius: 12px; background: #fbf5e6; color: #5c5134; font-size: .92rem; }
 .relevance-note[hidden] { display: none; }
 .relevance-note p { margin: 0; }
-.state-box .tool-button { margin-top: .5rem; }
+.relevance-percent { padding-left: .45rem; border-left: 1px solid currentColor; font-variant-numeric: tabular-nums; }
+.less-relevant { margin-top: 2.5rem; padding: 1rem 1.1rem; border: 1px dashed #c9bfa6; border-radius: var(--radius); background: rgba(245, 239, 223, .55); }
+.less-relevant summary { cursor: pointer; color: #6b5a2e; font-weight: 800; }
+.less-relevant-note { margin: .6rem 0 1rem; color: var(--muted); font-size: .9rem; }
+.less-relevant .book-card { opacity: .82; }
+.less-relevant .book-card:hover { opacity: 1; }
 
 .search-page { padding: 2.5rem 0 5rem; }
 .search-heading { display: flex; justify-content: space-between; align-items: end; gap: 1rem; margin-bottom: 1.2rem; }

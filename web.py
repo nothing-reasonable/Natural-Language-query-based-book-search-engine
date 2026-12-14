@@ -261,6 +261,7 @@ def create_app(settings: Settings = default_settings, *, use_llm: bool = True) -
             response, page=page, page_size=page_size, total_ms=elapsed,
             cache_hit=cache_hit, diagnostics=settings.web_diagnostics,
             filter_irrelevant=settings.relevance_filter and not show_all,
+            include_hidden=settings.relevance_show_hidden,
         ))
 
     @app.get("/api/catalog")
@@ -406,13 +407,19 @@ def _positive_int(value, name: str, *, maximum: int) -> int:
 
 def _response_payload(response: SearchResponse, *, page: int, page_size: int,
                       total_ms: int, cache_hit: bool, diagnostics: bool,
-                      filter_irrelevant: bool = True) -> dict:
+                      filter_irrelevant: bool = True, include_hidden: bool = False) -> dict:
     # Filtering happens here, after the cache and before pagination: the cached response
     # keeps every ranked hit, so "show all" for the same query is a cache hit, and page
     # counts describe the list the reader actually pages through.
     hits = relevance.visible(response.hits) if filter_irrelevant else list(response.hits)
     start = (page - 1) * page_size
     ranked_count = len(hits)
+    pages = _pages(ranked_count, page_size)
+    shown = {hit.book.book_id for hit in hits}
+    hidden = [hit for hit in response.hits if hit.book.book_id not in shown]
+    # The removed results go under the *last* page only, so they never interleave with
+    # the relevant ones while the reader is still paging through those.
+    send_hidden = include_hidden and bool(hidden) and page >= pages
     levels = Counter(hit.relevance_level for hit in response.hits)
     payload = {
         "query": response.query,
@@ -424,16 +431,19 @@ def _response_payload(response: SearchResponse, *, page: int, page_size: int,
         "count_label": "ranked_results",
         "page": page,
         "page_size": page_size,
-        "pages": _pages(ranked_count, page_size),
+        "pages": pages,
         "applied_filters": response.applied_filters.model_dump(exclude_defaults=True),
         "rerank": {"fallback": response.rerank_fallback},
+        # Below-threshold results, in ranked order, for the "less relevant" section.
+        "hidden_hits": [_hit_payload(hit, rank=None) for hit in hidden] if send_hidden else [],
         "relevance": {
             # False when no reranker scored anything: the labels are then all
             # "unassessed" and nothing was hidden.
             "assessed": levels["unassessed"] < len(response.hits),
             "filtered": filter_irrelevant,
             "total_count": len(response.hits),
-            "hidden_count": len(response.hits) - ranked_count,
+            "hidden_count": len(hidden),
+            "hidden_section": include_hidden,
             "levels": {level: levels[level] for level in
                        ("high", "medium", "low", "irrelevant", "unassessed")},
         },
@@ -453,7 +463,7 @@ def _response_payload(response: SearchResponse, *, page: int, page_size: int,
     return payload
 
 
-def _hit_payload(hit: SearchHit, rank: int) -> dict:
+def _hit_payload(hit: SearchHit, rank: int | None) -> dict:
     book, enrichment = hit.book, hit.enrichment
     return {
         "rank": rank, "book_id": book.book_id, "title": book.title,
@@ -472,6 +482,9 @@ def _hit_payload(hit: SearchHit, rank: int) -> dict:
             # differs between backends, which is why the bands are per backend.
             "score": (round(hit.components["semantic"], 2)
                       if hit.relevance_level != "unassessed" else None),
+            # The same score as a whole-number percentage, for display.
+            "percent": (round(hit.components["semantic"] * 100)
+                        if hit.relevance_level != "unassessed" else None),
         },
     }
 
