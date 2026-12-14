@@ -7,6 +7,8 @@ in the pipeline has to guess why a book showed up.
 from __future__ import annotations
 
 import logging
+import threading
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
 from search.core import bengali
@@ -40,6 +42,10 @@ class Retriever:
         # One pool for the life of the engine. Building a fresh one per query costs more
         # than the channels now take to run.
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="retrieve")
+        # The dense channel and reranker passage selection both need the query's
+        # embedding; this keeps it to one model call per query.
+        self._query_vectors: OrderedDict[str, object] = OrderedDict()
+        self._query_vectors_lock = threading.Lock()
 
     def retrieve(self, plan: QueryPlan) -> dict[str, list[Candidate]]:
         """Run every enabled channel in parallel. A channel that raises is dropped, not
@@ -140,10 +146,7 @@ class Retriever:
     def _dense(self, plan: QueryPlan) -> list[Candidate]:
         if self.vector is None or self.embedder is None:
             return []
-        # Semantic retrieval sees the user's original wording. Controlled aliases are a
-        # lexical aid; appending them here moves the query to a different semantic point.
-        query_text = plan.raw_query or plan.normalized_query
-        vector = self.embedder.embed_query(query_text)
+        vector = self.query_vector(plan)
         hits = self.vector.search(vector, k=self.settings.channel_top_k, filters=plan.filters)
         candidates = []
         for rank, hit in enumerate(hits, start=1):
@@ -158,6 +161,30 @@ class Retriever:
                 )],
             ))
         return candidates
+
+    def query_vector(self, plan: QueryPlan):
+        """The query's embedding, computed once per query text.
+
+        Semantic retrieval sees the user's original wording. Controlled aliases are a
+        lexical aid; appending them here moves the query to a different semantic point.
+        """
+        text = plan.raw_query or plan.normalized_query
+        with self._query_vectors_lock:
+            if text in self._query_vectors:
+                self._query_vectors.move_to_end(text)
+                return self._query_vectors[text]
+        vector = self.embedder.embed_query(text)
+        with self._query_vectors_lock:
+            self._query_vectors[text] = vector
+            while len(self._query_vectors) > 32:
+                self._query_vectors.popitem(last=False)
+        return vector
+
+    def best_passages(self, plan: QueryPlan, book_ids: list[str]) -> dict[str, tuple[str, str]]:
+        """Each book's passage closest in meaning to the query; {} without a dense index."""
+        if self.vector is None or self.embedder is None or not book_ids:
+            return {}
+        return self.vector.best_passages(self.query_vector(plan), book_ids)
 
     def _graph(self, plan: QueryPlan) -> list[Candidate]:
         term_kinds = _term_kinds(plan)

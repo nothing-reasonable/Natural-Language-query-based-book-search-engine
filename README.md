@@ -263,6 +263,8 @@ Ties break on `book_id` at every ranking step. Python randomises string hashing 
 
 The reranker reads a passage built by `_passage`: title, author and year first, then up to 900 characters of flap, then model-inferred tags last. Field order matters because models truncate the tail, so a tight budget costs a genre label rather than the description.
 
+**Semantic passage selection** (`rerank_passage_selection = "semantic"`, the default) chooses *which* part of the book fills that slot. For every book about to be reranked, whichever channel found it, the engine looks up the book's flap and contents chunks (256 tokens each, already embedded in the dense index). It picks the one closest to the query embedding and hands it to the reranker whole (up to `rerank_passage_chars`, 1,600 characters), labelled as a part of the flap. This is MaxP-style passage selection. The flap's opening can stop before the part that answers the query: for q027 ("প্রতিকূলতার মধ্যেও অনুপ্রেরণা দেয় এমন বই"), several books graded relevant keep their evidence past character 900. A semantic query may also share no word with the passage that answers it, so the choice is by embedding, not keyword. It costs one filtered vector lookup per search, and the query embedding is shared with the dense channel. Without a dense index, or if the lookup fails, every book falls back to the flap opening, which is also what `"first"` does. Keep `"first"` for the ablation that measures this change (NDCG@10, especially on the abstract queries q021–q030). The longer passages make CPU reranking slower.
+
 | Backend | How it scores | When to use |
 | --- | --- | --- |
 | `crossencoder` (default) | `BAAI/bge-reranker-v2-m3`, 1,024-token pairs, fp16 on CUDA with CPU fallback | Normal operation |

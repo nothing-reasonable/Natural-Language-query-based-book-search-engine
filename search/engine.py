@@ -198,21 +198,26 @@ class SearchEngine:
 
         rerank_fallback = ""
         rerank_backend = "fusion"
+        should_rerank = (self.settings.use_reranker if options.rerank is None
+                         else options.rerank)
+        shortlist = [c for c in shortlist if c.book_id in self.records]
+        # A partial rerank scores only the head of the shortlist; the tail keeps its
+        # fusion order underneath (see `_tail_after`).
+        head_n = len(shortlist)
+        if options.rerank_limit:
+            head_n = min(head_n, options.rerank_limit)
+        selected: dict[str, tuple[str, str]] = {}
+        if should_rerank and not isinstance(self.reranker, NoOpReranker):
+            with _timed(timings, "passages"):
+                selected = self._selected_passages(plan, shortlist[:head_n])
+
         with _timed(timings, "rerank"):
-            records = [self.records[c.book_id] for c in shortlist if c.book_id in self.records]
-            shortlist = [c for c in shortlist if c.book_id in self.records]
+            records = [self.records[c.book_id] for c in shortlist]
             rerank_records = [
-                self._record_with_passage(record, candidate)
+                self._record_with_passage(record, candidate, selected.get(candidate.book_id))
                 for record, candidate in zip(records, shortlist, strict=True)
             ]
-            should_rerank = (self.settings.use_reranker if options.rerank is None
-                             else options.rerank)
             semantic: list[float] = []
-            # A partial rerank scores only the head of the shortlist; the tail keeps its
-            # fusion order underneath (see `_tail_after`).
-            head_n = len(rerank_records)
-            if options.rerank_limit:
-                head_n = min(head_n, options.rerank_limit)
             if not should_rerank:
                 rerank_fallback = "reranking disabled for this request; fusion order preserved"
             elif isinstance(self.reranker, NoOpReranker):
@@ -364,8 +369,26 @@ class SearchEngine:
             applied.year_to = explicit.year_to
         return applied
 
+    def _selected_passages(self, plan, candidates) -> dict[str, tuple[str, str]]:
+        """Each candidate's chunk closest in meaning to the query, for the reranker.
+
+        Passage selection is an improvement, not a dependency: without a dense index, or
+        if the lookup fails, the reranker reads the flap's opening as it always did.
+        """
+        if self.settings.rerank_passage_selection != "semantic" or not candidates:
+            return {}
+        try:
+            return self.retriever.best_passages(plan, [c.book_id for c in candidates])
+        except Exception as exc:  # noqa: BLE001
+            log.warning("passage selection failed (%s); reranking flap openings", exc)
+            return {}
+
     @staticmethod
-    def _record_with_passage(record: IndexedBook, candidate) -> IndexedBook:
+    def _record_with_passage(record: IndexedBook, candidate,
+                             selected: tuple[str, str] | None = None) -> IndexedBook:
+        if selected is not None:
+            text, source = selected
+            return record.model_copy(update={"rerank_text": text, "rerank_source": source})
         excerpt, source = _best_excerpt(candidate)
         if not excerpt or source not in {"description", "table_of_contents"}:
             return record

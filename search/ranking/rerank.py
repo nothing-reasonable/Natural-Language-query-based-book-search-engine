@@ -296,9 +296,17 @@ def _passage(record: IndexedBook, settings: Settings = default_settings) -> str:
     if book.publish_year:
         parts.append(f"প্রকাশকাল: {book.publish_year}")
 
-    blurb = _blurb(record)
-    if blurb:
-        parts.append("বিবরণ (ফ্ল্যাপ): " + blurb[: settings.rerank_flap_chars])
+    if record.rerank_text.strip():
+        # Semantic passage selection chose the part of the text closest to this query
+        # (see `SearchEngine._selected_passages`). It replaces the flap's opening, which
+        # for a long flap can stop before the part that answers the query.
+        label = ("সূচিপত্রের অংশ: " if record.rerank_source == "table_of_contents"
+                 else "বিবরণ (ফ্ল্যাপের অংশ): ")
+        parts.append(label + record.rerank_text.strip()[: settings.rerank_passage_chars])
+    else:
+        blurb = _blurb(record)
+        if blurb:
+            parts.append("বিবরণ (ফ্ল্যাপ): " + blurb[: settings.rerank_flap_chars])
 
     # Inferred by a model, not read from the catalogue: useful for breaking ties between
     # two books whose flaps are equally close to the query, and the first thing that

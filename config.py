@@ -174,6 +174,20 @@ class Settings(BaseSettings):
     # CPU here, against 2 s before.
     rerank_flap_chars: int = 900
 
+    # Which part of a book the reranker reads.
+    #   "semantic" -- the book's flap or contents chunk closest in meaning to the query,
+    #                 taken from the dense index (MaxP-style passage selection). Evidence
+    #                 deep in a long flap reaches the reranker even when the query shares
+    #                 no word with it. Books without a chunk, and every book when the
+    #                 dense index is missing, fall back to "first".
+    #   "first"    -- the opening `rerank_flap_chars` of the flap, as before. Keep it for
+    #                 the ablation: it is the baseline "semantic" is measured against.
+    rerank_passage_selection: Literal["semantic", "first"] = "semantic"
+    # Characters of a selected chunk handed to the reranker. A 256-token chunk is about
+    # 1,500 characters of Bengali, so this keeps it whole; it costs more than the 900-char
+    # flap opening on CPU, where cross-encoder time grows with passage length.
+    rerank_passage_chars: int = 1600
+
     # "lmstudio" (see rerank2.py) is the cross-encoder's stand-in when torch, a model
     # download or spare VRAM are not available: it judges one (query, book) pair per call
     # with the chat model already loaded, and takes the score from the probability of
@@ -189,9 +203,10 @@ class Settings(BaseSettings):
     # Softmax temperature on the Yes/No log-odds. Raw P(Yes) saturates at 1.0 and 0.0;
     # ~4 keeps the shortlist spread across a usable range. Lower = sharper ordering.
     lmstudio_rerank_temperature: float = 4.0
-    # Book text sent per judgement. Has to leave room for `rerank_flap_chars` plus the
-    # title, author and year lines around it, or this cap undoes the flap budget.
-    lmstudio_rerank_max_chars: int = 1400
+    # Book text sent per judgement. Has to leave room for `rerank_passage_chars` (the
+    # larger of the two text budgets) plus the title, author and year lines around it, or
+    # this cap undoes the passage budget.
+    lmstudio_rerank_max_chars: int = 2000
     # Consecutive failed judgement calls before the backend gives up for the session.
     # One 400 or one model reload should cost a candidate, not the whole stage.
     lmstudio_rerank_failure_limit: int = 4

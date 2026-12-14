@@ -188,6 +188,36 @@ class VectorIndex:
         return [(book_id, data["score"], data["excerpt"], data["source"])
                 for book_id, data in ranked]
 
+    def best_passages(self, query_vector: np.ndarray, book_ids: list[str]
+                      ) -> dict[str, tuple[str, str]]:
+        """For each given book, its passage closest to the query: (full text, source field).
+
+        This is passage selection for the reranker, not retrieval: it looks only inside
+        books already on the shortlist, whichever channel found them, so a book found by
+        its keywords or its graph facts still gets the part of its flap that is about the
+        query. Books with no passage rows (empty flap and contents) are left out.
+        """
+        ids = list(dict.fromkeys(book_ids))
+        if not ids:
+            return {}
+        where = ("kind = 'passage' AND book_id IN ("
+                 + ", ".join(_lit(book_id) for book_id in ids) + ")")
+        query = (self.table.search(query_vector, vector_column_name="vector")
+                 .metric("cosine")
+                 .where(where, prefilter=True)
+                 .select(["book_id", "text", "source_field"]))
+        # The prefilter leaves only these books' passages, so the limit just has to cover
+        # all of them: a long flap is a handful of 256-token chunks.
+        hits = query.limit(max(64, 40 * len(ids))).to_list()
+        best: dict[str, tuple[float, str, str]] = {}
+        for hit in hits:
+            distance = float(hit["_distance"])
+            book_id = hit["book_id"]
+            if book_id not in best or distance < best[book_id][0]:
+                best[book_id] = (distance, hit.get("text", ""), hit.get("source_field", ""))
+        return {book_id: (text, source) for book_id, (_, text, source) in best.items()
+                if text.strip()}
+
 
 # --------------------------------------------------------------------------- helpers
 

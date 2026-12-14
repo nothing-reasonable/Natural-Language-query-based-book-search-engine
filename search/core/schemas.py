@@ -95,6 +95,11 @@ class IndexedBook(BaseModel):
 
     book: Book
     enrichment: Enrichment = Field(default_factory=Enrichment)
+    # Per-query, never stored: the slice of the book's text that the reranker should read
+    # instead of the opening of the flap (see `rerank._passage`). Set by the engine on a
+    # copy of the record when semantic passage selection picked a chunk for this query.
+    rerank_text: str = Field(default="", exclude=True)
+    rerank_source: str = Field(default="", exclude=True)  # "description" | "table_of_contents"
 
     @property
     def book_id(self) -> str:

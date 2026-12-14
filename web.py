@@ -178,6 +178,7 @@ class EngineHandle:
                 "ranked": self.settings.web_ranked_results,
                 "plan_mode": self.settings.llm_query_understanding,
                 "rag_fusion": self.settings.rag_fusion,
+                "passage_selection": self.settings.rerank_passage_selection,
                 "reranker": getattr(self.engine.reranker, "name", "") if self.engine else "",
             },
             "generation": generation,
